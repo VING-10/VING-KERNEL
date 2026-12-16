@@ -1,0 +1,1310 @@
+name: "Build kernels - BakaSU (Google GKI 5.15)"
+
+env:
+  OUT_DIR: "out"
+  KERNEL_VERSION: "5.15"
+  ANDROID_VERSION: "13"
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernelSourceURL:
+        description: "Kernel source URL (default: Google Android Common Kernel / GKI)"
+        required: true
+        type: string
+        default: "https://android.googlesource.com/kernel/common"
+      kernelBranch:
+        description: "Kernel branch atau tag (default: android13-5.15-lts; tag contoh: android13-5.15.185_r00)"
+        required: false
+        type: string
+        default: "android13-5.15-lts"
+      requireSublevel:
+        description: "Wajib SUBLEVEL 5.15.x (227 = rilis terakhir upstream, EOL 1 Des 2026). Kosong = tidak dicek"
+        required: false
+        type: string
+        default: "227"
+      kernelDevice:
+        description: "Device (used for defconfig)"
+        required: true
+        type: string
+        default: "gki"
+      kernelName:
+        description: "Nama kernel (dipakai di versi kernel, installer, dan nama zip) contoh: KEEL"
+        required: true
+        type: string
+        default: "VING"
+      tickRate:
+        description: "Kernel tick rate (Hz)"
+        required: false
+        type: choice
+        default: "300Hz"
+        options:
+          - "default"
+          - "100Hz"
+          - "250Hz"
+          - "300Hz"
+          - "1000Hz"
+      optimizationLevel:
+        description: "Compiler optimization level"
+        required: false
+        type: choice
+        default: "O2"
+        options:
+          - "default"
+          - "O2"
+          - "O3"
+          - "Os"
+      buildKSU:
+        description: "Varian yang dibuild (both = ada pilihan saat flash)"
+        required: true
+        type: choice
+        default: "both"
+        options:
+          - "both"
+          - "ksu"
+          - "noksu"
+      ksuRepo:
+        description: "Repo BakaSU (kosong = Baka-SU/BakaSU)"
+        required: false
+        type: string
+        default: "Baka-SU/BakaSU"
+      ksuRef:
+        description: "Branch/tag/commit BakaSU (kosong = main)"
+        required: false
+        type: string
+        default: "main"
+      useSusfs:
+        description: "SUSFS di varian ksu (yes = SUSFS inline hook, no = tracepoint hook)"
+        required: true
+        type: choice
+        default: "yes"
+        options:
+          - "yes"
+          - "no"
+      susfsBranch:
+        description: "Branch susfs4ksu (gitlab.com/simonpunk/susfs4ksu)"
+        required: false
+        type: string
+        default: "gki-android13-5.15"
+      clangProvider:
+        description: "Sumber Clang"
+        required: true
+        type: choice
+        default: "aosp"
+        options:
+          - "aosp"
+          - "greenforce"
+          - "neutron"
+          - "zyc"
+          - "weebx"
+      aospClangBranch:
+        description: "Branch prioritas Google AOSP Clang (jika clangProvider = aosp)"
+        required: false
+        type: string
+        default: "main"
+      aospClangRev:
+        description: "Revisi AOSP Clang (kosong = otomatis tertinggi; contoh: clang-r614150)"
+        required: false
+        type: string
+        default: ""
+      customClangUrl:
+        description: "Direct URL arsip Clang (.tar.gz / .tar.zst) - opsional, isi jika ingin override URL preset"
+        required: false
+        type: string
+        default: ""
+      useBbrv3:
+        description: "BBRv3 sebagai congestion control default (no = bawaan kernel)"
+        required: true
+        type: choice
+        default: "yes"
+        options:
+          - "yes"
+          - "no"
+      useKprofiles:
+        description: "Tambah Kprofiles (kerangka profil, tanpa auto)"
+        required: false
+        type: choice
+        default: "no"
+        options:
+          - "no"
+          - "yes"
+
+jobs:
+  Build-Kernel:
+    name: "🚀 Build ${{ matrix.variant }}"
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(github.event.inputs.buildKSU == 'both' && '["noksu","ksu"]' || (github.event.inputs.buildKSU == 'ksu' && '["ksu"]' || '["noksu"]')) }}
+    env:
+      kernelDir: common_${{ github.event.inputs.kernelDevice }}
+      kernelName: common
+      WORK_DIR: ${{ github.workspace }}
+
+    steps:
+      - name: "🧪 Cek input kernelName"
+        env:
+          IN_NAME: ${{ github.event.inputs.kernelName }}
+        run: |
+          set -uo pipefail
+
+          # Langkah paling awal (0 detik), sebelum setup dan clone.
+          # Nama tidak boleh berspasi, jadi SEMUA spasi dibuang otomatis
+          # (termasuk di tengah, NBSP, dan zero-width). Tanda "-" di depan dibuang,
+          # lalu otomatis ditambahkan lagi sebagai localversion (-NAMA).
+          RAW="${IN_NAME:-}"
+          NAME=$(printf '%s' "$RAW" | perl -CS -0777 -pe 's/[\s\x{200B}\x{FEFF}]+//g')
+          NAME="${NAME#-}"
+          if [ "$NAME" != "$RAW" ]; then
+            echo "⚠️ kernelName dibersihkan: [$RAW] -> [$NAME]"
+          fi
+
+          [ -n "$NAME" ] || { echo "❌ kernelName kosong. Contoh: VING atau KEEL"; exit 1; }
+
+          case "$NAME" in
+            *[[:cntrl:]]*|*/*|*\\*|*\"*|*\'*|*\`*|*\$*|*\&*|*\;*|*\|*|*\<*|*\>*|*\**|*\?*|*\(*|*\)*)
+              echo "❌ kernelName '$NAME' mengandung karakter khusus (/ \\ \" ' \` \$ & ; | < > * ? ( ))."
+              echo "   Emoji boleh. Contoh: VING atau VING🔥"
+              exit 1
+              ;;
+          esac
+          if printf '%s' "$NAME" | LC_ALL=C grep -q '[^ -~]'; then
+            echo "⚠️ kernelName berisi emoji/non-ASCII. Eksperimental: jika build gagal di modules_install, hapus emoji."
+          fi
+
+          echo "LOCAL_VER_CLEAN=-$NAME" >> "$GITHUB_ENV"
+          echo "✔ Nama kernel: [$NAME] (localversion: -$NAME)"
+
+      - name: "✨ Setup workspace"
+        run: |
+          mkdir -p "$kernelDir"
+          sudo apt-get update -qq
+          sudo apt-get install -y repo rsync aria2 zstd gawk build-essential binutils libssl-dev libelf-dev libncurses-dev libtinfo6 libxml2 libzstd1 zlib1g libncurses6 bc flex bison
+
+      - name: "📐 Setup SWAP 15GB"
+        uses: pierotofy/set-swap-space@master
+        with:
+          swap-size-gb: 15
+
+      - name: "📐 Tune Swap"
+        run: |
+          echo "vm.swappiness=80" | sudo tee -a /etc/sysctl.conf
+          sudo sysctl -p
+
+      - name: "🌟 Clone kernel source"
+        working-directory: ./${{ env.kernelDir }}
+        run: |
+          git clone --recursive --branch "${{ github.event.inputs.kernelBranch }}" \
+            "${{ github.event.inputs.kernelSourceURL }}" "${{ env.kernelName }}" --depth=1
+
+      - name: "🔖 Cek versi source kernel"
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        env:
+          IN_REQ_SUBLEVEL: ${{ github.event.inputs.requireSublevel }}
+          IN_SRC_URL: ${{ github.event.inputs.kernelSourceURL }}
+          IN_SRC_BRANCH: ${{ github.event.inputs.kernelBranch }}
+        run: |
+          set -uo pipefail
+
+          mk() { awk -v k="$1" '$1==k && $2=="=" {print $3; exit}' Makefile; }
+          V=$(mk VERSION); P=$(mk PATCHLEVEL); S=$(mk SUBLEVEL)
+          for x in "$V" "$P" "$S"; do
+            case "$x" in
+              ''|*[!0-9]*)
+                echo "❌ Gagal membaca VERSION/PATCHLEVEL/SUBLEVEL dari Makefile (terbaca: [$V].[$P].[$S])"
+                exit 1
+                ;;
+            esac
+          done
+
+          SRC_VERSION="$V.$P.$S"
+          COMMIT=$(git rev-parse --short=12 HEAD 2>/dev/null || echo "?")
+          echo "✔ Source kernel: ${IN_SRC_URL} @ ${IN_SRC_BRANCH} -> Linux ${SRC_VERSION} (${COMMIT})"
+          echo "SRC_VERSION=${SRC_VERSION}" >> "$GITHUB_ENV"
+          {
+            echo "### 🐧 Source kernel"
+            echo "- Repo/ref: \`${IN_SRC_URL}@${IN_SRC_BRANCH}\` (\`${COMMIT}\`)"
+            echo "- Versi: **Linux ${SRC_VERSION}**"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$V.$P" != "${KERNEL_VERSION}" ]; then
+            echo "❌ Workflow ini khusus ${KERNEL_VERSION}, source ini ${V}.${P}"
+            exit 1
+          fi
+
+          REQ=$(printf '%s' "${IN_REQ_SUBLEVEL:-}" | tr -d '[:space:]')
+          REQ="${REQ#${V}.${P}.}"
+          if [ -n "$REQ" ]; then
+            case "$REQ" in
+              *[!0-9]*) echo "❌ requireSublevel harus angka, contoh 227"; exit 1 ;;
+            esac
+            if [ "$S" != "$REQ" ]; then
+              echo "❌ Source ini ${V}.${P}.${S}, bukan ${V}.${P}.${REQ}."
+              echo "   Kosongkan requireSublevel untuk tetap memakai versi ini, atau isi kernelBranch dengan tag/branch yang sudah ${V}.${P}.${REQ}."
+              if printf '%s' "$IN_SRC_URL" | grep -qi 'googlesource.com'; then
+                echo "ℹ️ Tag android13-${V}.${P}.* terbaru di source ini:"
+                git ls-remote --tags --refs "$IN_SRC_URL" "android13-${V}.${P}.*" 2>/dev/null \
+                  | awk '{sub("refs/tags/","",$2); print "   " $2}' | sort -V | tail -n8 || true
+              fi
+              exit 1
+            fi
+            echo "✔ SUBLEVEL sesuai: ${V}.${P}.${REQ}"
+          fi
+
+      - name: "🔎 Detect defconfig"
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}/arch/arm64/configs
+        run: |
+          DEV="${{ github.event.inputs.kernelDevice }}"
+          F=$(find . -type f -iname "${DEV}_defconfig" | head -n1)
+          [ -z "$F" ] && F=$(find . -type f -iname "*${DEV}*defconfig" | head -n1)
+          if [ -z "$F" ]; then
+            echo "❌ Defconfig untuk '$DEV' tidak ditemukan. Daftar defconfig yang ada:"
+            find . -type f -name '*defconfig' | sort
+            exit 1
+          fi
+          F=${F#./}
+          echo "✔ Defconfig: $F"
+          echo "DEFCONFIG_FILE=$F" >> $GITHUB_ENV
+
+      - name: "📥 Initialize repo"
+        working-directory: ${{ env.WORK_DIR }}
+        run: |
+          repo init -u https://android.googlesource.com/kernel/manifest -b common-android13-5.15-lts --depth=1
+          repo sync --optimized-fetch --prune --no-clone-bundle --no-tags -j$(nproc --all)
+
+          rm -rf .repo common
+          rm -rf prebuilts/clang/host/linux-x86/clang-3289846
+          rm -rf prebuilts/clang/host/linux-x86/clang-stable
+
+          sed -i \
+            -e 's/^BRANCH=.*/BRANCH=android13-5.15/' \
+            -e 's/^CLANG_VERSION=.*/CLANG_VERSION=r450784e/' \
+            ${{ env.kernelDir }}/${{ env.kernelName }}/build.config.constants
+
+          sed -i '/^DEFCONFIG=gki_defconfig/d' ${{ env.kernelDir }}/${{ env.kernelName }}/build.config.gki
+          sed -i '$a\DEFCONFIG=${{ env.DEFCONFIG_FILE }}' ${{ env.kernelDir }}/${{ env.kernelName }}/build.config.gki
+          sed -i '/^POST_DEFCONFIG_CMDS="check_defconfig"/d' ${{ env.kernelDir }}/${{ env.kernelName }}/build.config.gki
+
+          sed -i \
+            -e '/^KMI_SYMBOL_LIST_STRICT_MODE=/d' \
+            -e '/^TRIM_NONLISTED_KMI=/d' \
+            -e '/^KMI_ENFORCED=/d' \
+            -e '$a\KMI_SYMBOL_LIST_STRICT_MODE=0' \
+            -e '$a\TRIM_NONLISTED_KMI=0' \
+            -e '$a\KMI_ENFORCED=0' \
+            -e '/^MODULES_ORDER=/d' \
+            -e '/^MODULES_LIST=/d' \
+            ${{ env.kernelDir }}/${{ env.kernelName }}/build.config.gki.aarch64
+
+          cat >> ${{ env.kernelDir }}/${{ env.kernelName }}/build.config.gki.aarch64 << 'EOF'
+          HOSTCC=/usr/bin/gcc
+          HOSTCXX=/usr/bin/g++
+          HOSTLD=/usr/bin/ld
+          HOSTAR=/usr/bin/ar
+          KCFLAGS="-Wno-error"
+          EOF
+
+      - name: "⚡ Setup Clang (${{ github.event.inputs.clangProvider }})"
+        working-directory: ${{ env.WORK_DIR }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          IN_PROVIDER: ${{ github.event.inputs.clangProvider }}
+          IN_AOSP_BRANCH: ${{ github.event.inputs.aospClangBranch }}
+          IN_AOSP_REV: ${{ github.event.inputs.aospClangRev }}
+          IN_CUSTOM_URL: ${{ github.event.inputs.customClangUrl }}
+        run: |
+          set -euo pipefail
+
+          PROVIDER="${IN_PROVIDER:-aosp}"
+          CLANG_ROOT="$WORK_DIR/prebuilts/clang/host/linux-x86"
+          CLANG_DIR="$CLANG_ROOT/clang-r450784e"
+
+          find "$CLANG_ROOT" -mindepth 1 -maxdepth 1 -name 'clang-r*' -exec rm -rf {} +
+          mkdir -p "$CLANG_DIR"
+
+          if [ "$PROVIDER" = "aosp" ]; then
+            AOSP_REPO="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86"
+            TARGET_REV="${IN_AOSP_REV:-}"
+            TMP_CLANG="$RUNNER_TEMP/aosp_clang"
+
+            BRANCH_LIST="${IN_AOSP_BRANCH:-main} main main-kernel android16-release android16-6.12 android15-release android15-6.6"
+            SEEN=" "
+            SELECTED_BRANCH=""
+            SELECTED_REV=""
+            FALLBACK_BRANCH=""
+            FALLBACK_REV=""
+            FALLBACK_NUM=0
+
+            echo "🔍 Memeriksa revisi Google AOSP Clang (target: ${TARGET_REV:-tertinggi})..."
+            for BR in $BRANCH_LIST; do
+              case "$SEEN" in *" $BR "*) continue ;; esac
+              SEEN="$SEEN$BR "
+
+              git ls-remote --exit-code --heads "$AOSP_REPO" "refs/heads/$BR" >/dev/null 2>&1 || { echo "ℹ️ $BR: branch tidak ada"; continue; }
+              rm -rf "$TMP_CLANG"
+              git clone --depth=1 --filter=blob:none --no-checkout --branch "$BR" "$AOSP_REPO" "$TMP_CLANG" >/dev/null 2>&1 || { echo "ℹ️ $BR: gagal clone"; continue; }
+
+              REVS=$(git -C "$TMP_CLANG" ls-tree -d --name-only HEAD 2>/dev/null | grep -E '^clang-r[0-9]+' | sort -V || true)
+              [ -n "$REVS" ] || { echo "ℹ️ $BR: tidak ada clang-r*"; continue; }
+              echo "ℹ️ $BR: $(echo "$REVS" | tr '\n' ' ')"
+
+              if [ -n "$TARGET_REV" ] && echo "$REVS" | grep -qx "$TARGET_REV"; then
+                SELECTED_BRANCH="$BR"
+                SELECTED_REV="$TARGET_REV"
+                break
+              fi
+
+              TOP_REV=$(echo "$REVS" | tail -n1)
+              TOP_NUM=$(echo "$TOP_REV" | grep -oE '[0-9]+' | head -n1)
+              if [ "${TOP_NUM:-0}" -gt "$FALLBACK_NUM" ]; then
+                FALLBACK_NUM="$TOP_NUM"
+                FALLBACK_REV="$TOP_REV"
+                FALLBACK_BRANCH="$BR"
+              fi
+            done
+
+            if [ -z "$SELECTED_REV" ]; then
+              [ -n "$TARGET_REV" ] && echo "⚠️ Revisi '$TARGET_REV' tidak ditemukan di branch mana pun, memakai revisi tertinggi: $FALLBACK_REV ($FALLBACK_BRANCH)"
+              SELECTED_BRANCH="$FALLBACK_BRANCH"
+              SELECTED_REV="$FALLBACK_REV"
+            fi
+
+            [ -n "$SELECTED_REV" ] || { echo "❌ Tidak ada revisi clang-r* yang ditemukan"; exit 1; }
+
+            rm -rf "$TMP_CLANG"
+            git clone --depth=1 --filter=blob:none --no-checkout --branch "$SELECTED_BRANCH" "$AOSP_REPO" "$TMP_CLANG"
+
+            echo "⬇️ Mengunduh Google AOSP Clang $SELECTED_REV (branch: $SELECTED_BRANCH)..."
+            git -C "$TMP_CLANG" sparse-checkout init --cone
+            git -C "$TMP_CLANG" sparse-checkout set "$SELECTED_REV"
+            git -C "$TMP_CLANG" checkout
+
+            TARGET_DIR="$TMP_CLANG/$SELECTED_REV"
+            [ -e "$TARGET_DIR/bin/clang" ] || { echo "❌ Binary clang tidak ditemukan di $TARGET_DIR"; exit 1; }
+
+            cp -a "$TARGET_DIR"/. "$CLANG_DIR"/
+            rm -rf "$TMP_CLANG"
+
+            echo "✔ Memakai Google AOSP Clang: $SELECTED_REV (branch: $SELECTED_BRANCH)"
+            echo "CLANG_CREDIT_LABEL=Google AOSP Clang" >> $GITHUB_ENV
+            echo "CLANG_CREDIT_DETAIL=Google AOSP Clang ($SELECTED_REV - branch $SELECTED_BRANCH)" >> $GITHUB_ENV
+          else
+            resolve_latest_asset() {
+              local repo="$1"
+              local pattern="$2"
+              local api_url="https://api.github.com/repos/${repo}/releases/latest"
+              local auth_hdr=()
+              [ -n "${GITHUB_TOKEN:-}" ] && auth_hdr=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+              curl -fsSL "${auth_hdr[@]}" -H "Accept: application/vnd.github+json" "$api_url" 2>/dev/null \
+                | grep -oE '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]+"' \
+                | cut -d'"' -f4 \
+                | grep -E "$pattern" \
+                | head -n1 || true
+            }
+
+            # Daftar rilis (urut dari yang paling baru dibuat), bukan label "latest" yang bisa tertinggal
+            resolve_newest_asset() {
+              local repo="$1"
+              local pattern="$2"
+              local api_url="https://api.github.com/repos/${repo}/releases?per_page=30"
+              local auth_hdr=()
+              [ -n "${GITHUB_TOKEN:-}" ] && auth_hdr=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+              curl -fsSL "${auth_hdr[@]}" -H "Accept: application/vnd.github+json" "$api_url" 2>/dev/null \
+                | grep -oE '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]+"' \
+                | cut -d'"' -f4 \
+                | grep -E "$pattern" \
+                | head -n1 || true
+            }
+
+            DEFAULT_URL=""
+            case "$PROVIDER" in
+              greenforce)
+                CREDIT_LABEL="Greenforce / Cirrus Clang"
+                # Aset resmi bernama gf-clang-<versi>-<YYYYMMDD>.tar.gz, tag rilis = tanggal build.
+                # Ambil yang tanggalnya TERTINGGI (sort -V pada URL = urut tag tanggal).
+                GF_AUTH=()
+                [ -n "${GITHUB_TOKEN:-}" ] && GF_AUTH=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+                DEFAULT_URL=$(curl -fsSL "${GF_AUTH[@]}" -H "Accept: application/vnd.github+json" \
+                  "https://api.github.com/repos/greenforce-project/greenforce_clang/releases?per_page=30" 2>/dev/null \
+                  | grep -oE '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]+"' \
+                  | cut -d'"' -f4 \
+                  | grep -E 'gf-clang-[0-9.]+-[0-9]{8}\.tar\.(gz|zst|xz)$' \
+                  | sort -V | tail -n1 || true)
+                [ -n "$DEFAULT_URL" ] || DEFAULT_URL=$(resolve_latest_asset "greenforce-project/greenforce_clang" 'gf-clang-[0-9.]+-[0-9]{8}\.tar\.(gz|zst|xz)$')
+                if [ -z "$DEFAULT_URL" ]; then
+                  echo "⚠️ Greenforce: pencarian otomatis gagal, memakai URL cadangan (BUKAN yang terbaru)"
+                  DEFAULT_URL="https://github.com/greenforce-project/greenforce_clang/releases/download/20261107/gf-clang-24.0.0-20261107.tar.gz"
+                fi
+                echo "ℹ️ Greenforce URL: ${DEFAULT_URL:-kosong}"
+                ;;
+              neutron)
+                CREDIT_LABEL="Neutron Clang"
+                # Cara resmi Neutron (sama seperti AntMan): tag build terbaru ada di latest.txt
+                NTAG=$(curl -fsSL "https://raw.githubusercontent.com/Neutron-Toolchains/clang-build-catalogue/main/latest.txt" 2>/dev/null \
+                  | grep -A1 tag | tail -n1 | tr -d '[:space:]' || true)
+                if echo "$NTAG" | grep -Eq '^[0-9]{8}$'; then
+                  DEFAULT_URL="https://github.com/Neutron-Toolchains/clang-build-catalogue/releases/download/${NTAG}/neutron-clang-${NTAG}.tar.zst"
+                  echo "ℹ️ Neutron build terbaru: ${NTAG}"
+                else
+                  echo "ℹ️ latest.txt tidak terbaca, mencari rilis terbaru lewat API GitHub"
+                  DEFAULT_URL=$(resolve_newest_asset "Neutron-Toolchains/clang-build-catalogue" 'neutron-clang-[0-9]+\.tar\.(zst|gz|xz)$')
+                fi
+                if [ -z "$DEFAULT_URL" ]; then
+                  echo "⚠️ Neutron: pencarian otomatis gagal, memakai URL cadangan (BUKAN yang terbaru)"
+                  DEFAULT_URL="https://github.com/Neutron-Toolchains/clang-build-catalogue/releases/download/06092026/neutron-clang-06092026.tar.zst"
+                fi
+                echo "ℹ️ Neutron URL: ${DEFAULT_URL:-kosong}"
+                ;;
+              zyc)
+                CREDIT_LABEL="ZyC Clang"
+                # Utama: file link cabang main ZyC (selalu clang terbaru, bukan cabang 14/19)
+                DEFAULT_URL=$(curl -fsSL --retry 3 \
+                  "https://raw.githubusercontent.com/ZyCromerZ/Clang/main/Clang-main-link.txt" 2>/dev/null \
+                  | grep -oE 'https://[^[:space:]"]+\.(tar\.(gz|zst|xz)|tgz|txz)' | head -n1 || true)
+                if [ -n "$DEFAULT_URL" ]; then
+                  echo "ℹ️ ZyC (main): $DEFAULT_URL"
+                else
+                  # Cadangan: daftar semua rilis, pilih versi TERTINGGI (bukan yang terakhir diunggah)
+                  echo "⚠️ Link main ZyC tidak terbaca, memakai cadangan: versi tertinggi dari daftar rilis"
+                  ZYC_AUTH=()
+                  [ -n "${GITHUB_TOKEN:-}" ] && ZYC_AUTH=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+                  DEFAULT_URL=$(curl -fsSL "${ZYC_AUTH[@]}" -H "Accept: application/vnd.github+json" \
+                    "https://api.github.com/repos/ZyCromerZ/Clang/releases?per_page=100" 2>/dev/null \
+                    | grep -oE '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]+"' \
+                    | cut -d'"' -f4 \
+                    | grep -E '\.(tar\.(gz|zst|xz)|tgz|txz)$' \
+                    | sort -V | tail -n1 || true)
+                  [ -n "$DEFAULT_URL" ] && echo "ℹ️ ZyC (cadangan): $DEFAULT_URL"
+                fi
+                echo "ℹ️ ZyC URL: ${DEFAULT_URL:-kosong}"
+                ;;
+              weebx)
+                CREDIT_LABEL="WeebX Clang"
+                DEFAULT_URL=$(resolve_newest_asset "XSans0/WeebX-Clang" '\.(tar\.(gz|zst|xz)|tgz|txz)$')
+                [ -n "$DEFAULT_URL" ] || DEFAULT_URL=$(resolve_latest_asset "XSans0/WeebX-Clang" '\.(tar\.(gz|zst|xz)|tgz|txz)$')
+                echo "ℹ️ WeebX URL: ${DEFAULT_URL:-kosong}"
+                ;;
+              *)
+                echo "❌ Provider Clang '$PROVIDER' tidak dikenal"
+                exit 1
+                ;;
+            esac
+
+            CLANG_URL="${IN_CUSTOM_URL:-$DEFAULT_URL}"
+            if [ -z "$CLANG_URL" ]; then
+              echo "❌ URL rilis untuk provider '$PROVIDER' tidak ditemukan otomatis atau belum diisi."
+              echo "   Solusi: isi kolom 'customClangUrl' dengan direct link rilis terbaru dari repo $PROVIDER, atau pilih 'aosp' / 'greenforce'."
+              exit 1
+            fi
+
+            TMP_CLANG="$RUNNER_TEMP/custom_clang_extract"
+            rm -rf "$TMP_CLANG"
+            mkdir -p "$TMP_CLANG"
+
+            echo "⬇️ Mengunduh $CREDIT_LABEL dari: $CLANG_URL"
+            aria2c -x 16 -s 16 -k 1M --file-allocation=none --max-tries=3 --retry-wait=2 \
+              -d "$RUNNER_TEMP" -o clang_archive "$CLANG_URL"
+
+            echo "📦 Mengekstrak arsip..."
+            tar -xf "$RUNNER_TEMP/clang_archive" -C "$TMP_CLANG"
+
+            CLANG_BIN=$(find "$TMP_CLANG" \( -type f -o -type l \) -path '*/bin/clang' | head -n1)
+            [ -n "$CLANG_BIN" ] || { echo "❌ Binary clang tidak ditemukan di arsip"; exit 1; }
+
+            EXTRACTED_ROOT=$(dirname "$(dirname "$CLANG_BIN")")
+            cp -a "$EXTRACTED_ROOT"/. "$CLANG_DIR"/
+            rm -rf "$TMP_CLANG" "$RUNNER_TEMP/clang_archive"
+
+            echo "✔ Memakai $CREDIT_LABEL"
+            echo "CLANG_CREDIT_LABEL=$CREDIT_LABEL" >> $GITHUB_ENV
+            echo "CLANG_CREDIT_DETAIL=$CREDIT_LABEL ($CLANG_URL)" >> $GITHUB_ENV
+          fi
+
+          if [ ! -e /usr/lib/x86_64-linux-gnu/libtinfo.so.6 ] && [ -e /lib/x86_64-linux-gnu/libtinfo.so.6 ]; then
+            sudo ln -sf /lib/x86_64-linux-gnu/libtinfo.so.6 /usr/lib/x86_64-linux-gnu/libtinfo.so.6 || true
+          fi
+          if [ ! -e /lib/x86_64-linux-gnu/libtinfo.so.6 ] && [ -e /lib/x86_64-linux-gnu/libncurses.so.6 ]; then
+            sudo ln -sf /lib/x86_64-linux-gnu/libncurses.so.6 /lib/x86_64-linux-gnu/libtinfo.so.6 || true
+          fi
+
+          for tool in as ld ar gcc g++; do
+            if [ -x "/usr/bin/$tool" ] && [ ! -e "$CLANG_DIR/bin/$tool" ]; then
+              ln -sf "/usr/bin/$tool" "$CLANG_DIR/bin/$tool"
+            fi
+          done
+
+          # ---- Cek dependensi shared library toolchain (cegah: libxml2.so.2 not found) ----
+          missing_libs() {
+            local b
+            for b in "$CLANG_DIR"/bin/*; do
+              [ -f "$b" ] && [ -x "$b" ] || continue
+              ldd "$b" 2>/dev/null | grep 'not found' || true
+            done | sort -u
+          }
+          MISSING="$(missing_libs || true)"
+          if [ -n "$MISSING" ]; then
+            echo "⚠️ Library toolchain yang hilang:"
+            echo "$MISSING"
+            sudo apt-get update -qq || true
+            sudo apt-get install -y libxml2 libzstd1 zlib1g libtinfo6 libncurses6 >/dev/null 2>&1 || true
+            sudo ldconfig || true
+            MISSING="$(missing_libs || true)"
+            [ -z "$MISSING" ] || { echo "ℹ️ Masih hilang (ditangani fallback lld jika perlu):"; echo "$MISSING"; }
+          fi
+
+          # ---- ld.lld harus benar-benar bisa jalan; kalau tidak, pakai lld dari sistem ----
+          if [ ! -x "$CLANG_DIR/bin/ld.lld" ] || ! "$CLANG_DIR/bin/ld.lld" --version >/dev/null 2>&1; then
+            echo "⚠️ ld.lld bawaan toolchain tidak ada / tidak bisa dijalankan, memakai lld dari sistem"
+            sudo apt-get update -qq || true
+            sudo apt-get install -y lld >/dev/null
+            SYS_LLD=$(ls -1 /usr/lib/llvm-*/bin/ld.lld 2>/dev/null | sort -V | tail -n1 || true)
+            [ -n "$SYS_LLD" ] || { echo "❌ ld.lld sistem tidak ditemukan setelah install lld"; exit 1; }
+            ln -sf "$SYS_LLD" "$CLANG_DIR/bin/ld.lld"
+          fi
+          "$CLANG_DIR/bin/ld.lld" --version || { echo "❌ ld.lld tetap tidak bisa dijalankan"; exit 1; }
+
+          if [ -x "$CLANG_DIR/bin/ld.lld" ]; then
+            echo "LD=ld.lld" >> $GITHUB_ENV
+          fi
+
+          "$CLANG_DIR/bin/clang" --version
+
+          echo "PATH=$CLANG_DIR/bin:/usr/bin:/bin:$PATH" >> $GITHUB_ENV
+          echo "CLANG_PREBUILT_BIN=$CLANG_DIR/bin" >> $GITHUB_ENV
+          echo "COMPILER_PATH=/usr/bin" >> $GITHUB_ENV
+          echo "HOSTCC=/usr/bin/gcc" >> $GITHUB_ENV
+          echo "HOSTCXX=/usr/bin/g++" >> $GITHUB_ENV
+          echo "HOSTLD=/usr/bin/ld" >> $GITHUB_ENV
+          echo "HOSTAR=/usr/bin/ar" >> $GITHUB_ENV
+
+      - name: "🔧 Add BBG"
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        run: |
+          set -euo pipefail
+
+          curl -fsSL -o "$RUNNER_TEMP/bbg_setup.sh" https://github.com/vc-teahouse/Baseband-guard/raw/main/setup.sh
+          bash "$RUNNER_TEMP/bbg_setup.sh" || echo "⚠️ setup.sh keluar non-zero, lanjut cek hasil"
+
+          test -f security/baseband-guard/Kconfig || { echo "❌ BBG tidak terpasang di security/"; exit 1; }
+          grep -q 'baseband-guard' security/Makefile || { echo "❌ Makefile security belum memuat BBG"; exit 1; }
+
+          CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
+          CUR=$(grep -m1 '^CONFIG_LSM=' "$CONFIG_FILE" | sed 's/^CONFIG_LSM="\(.*\)"$/\1/' || true)
+          LSM_DEF="${CUR:-$(awk '/^config LSM$/{f=1;next} f&&/^config /{exit} f&&/^[[:space:]]*default "/&&!/ if /{match($0,/"[^"]+"/); print substr($0,RSTART+1,RLENGTH-2)}' security/Kconfig | tail -n1)}"
+          [ -n "$LSM_DEF" ] || { echo "❌ Default CONFIG_LSM tidak ditemukan"; exit 1; }
+          case ",$LSM_DEF," in *,baseband_guard,*) ;; *) LSM_DEF="${LSM_DEF},baseband_guard" ;; esac
+
+          sed -i '/^CONFIG_LSM=/d;/^CONFIG_BBG=/d' "$CONFIG_FILE"
+          printf '%s\n' "CONFIG_BBG=y" "CONFIG_LSM=\"${LSM_DEF}\"" >> "$CONFIG_FILE"
+          echo "✔ BBG aktif, CONFIG_LSM=\"${LSM_DEF}\""
+
+      - name: "🛡️ Add BakaSU"
+        if: ${{ matrix.variant == 'ksu' }}
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        env:
+          IN_KSU_REPO: ${{ github.event.inputs.ksuRepo }}
+          IN_KSU_REF: ${{ github.event.inputs.ksuRef }}
+        run: |
+          set -euo pipefail
+
+          KSU_REPO="${IN_KSU_REPO:-Baka-SU/BakaSU}"
+          KSU_REF="${IN_KSU_REF:-main}"
+
+          rm -rf BakaSU
+          if ! git clone "https://github.com/${KSU_REPO}" BakaSU; then
+            echo "❌ Gagal clone https://github.com/${KSU_REPO}"
+            echo "   Pastikan repo benar (default: Baka-SU/BakaSU)"
+            exit 1
+          fi
+          if ! git -C BakaSU checkout "$KSU_REF" 2>/dev/null; then
+            git -C BakaSU fetch --depth=1 origin "$KSU_REF" || {
+              echo "❌ Ref '$KSU_REF' tidak ditemukan. Branch yang tersedia:"
+              git -C BakaSU branch -r
+              exit 1
+            }
+            git -C BakaSU checkout FETCH_HEAD
+          fi
+          KSU_HASH=$(git -C BakaSU rev-parse --short=12 HEAD)
+          echo "✔ BakaSU: ${KSU_REPO}@${KSU_REF} (${KSU_HASH})"
+
+          test -d BakaSU/kernel || { echo "❌ BakaSU/kernel tidak ada"; exit 1; }
+          test -f BakaSU/kernel/Kconfig || { echo "❌ BakaSU/kernel/Kconfig tidak ada"; exit 1; }
+
+          ln -sfn ../BakaSU/kernel drivers/kernelsu
+          grep -q "kernelsu" drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
+          grep -q "kernelsu" drivers/Kconfig  || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          test -f drivers/kernelsu/Kconfig || { echo "❌ Symlink kernelsu rusak"; exit 1; }
+
+          CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
+          sed -i '/^CONFIG_KSU\(=\|_\)/d' "$CONFIG_FILE"
+          if [ "${{ github.event.inputs.useSusfs }}" = "yes" ]; then
+            printf '%s\n' CONFIG_KSU=y CONFIG_KSU_SUSFS=y >> "$CONFIG_FILE"
+          else
+            printf '%s\n' CONFIG_KSU=y CONFIG_KSU_TRACEPOINT_HOOK=y CONFIG_KPROBES=y CONFIG_HAVE_KPROBES=y CONFIG_KPROBE_EVENTS=y >> "$CONFIG_FILE"
+          fi
+
+          echo "KSU_HASH=$KSU_HASH" >> $GITHUB_ENV
+
+      - name: "🧬 Apply SUSFS"
+        if: ${{ matrix.variant == 'ksu' && github.event.inputs.useSusfs == 'yes' }}
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        env:
+          IN_SUSFS_BRANCH: ${{ github.event.inputs.susfsBranch }}
+        run: |
+          set -euo pipefail
+
+          SUSFS_BRANCH="${IN_SUSFS_BRANCH:-gki-android13-5.15}"
+          SRC="$WORK_DIR/susfs4ksu"
+          rm -rf "$SRC"
+          git clone --depth=1 -b "$SUSFS_BRANCH" https://gitlab.com/simonpunk/susfs4ksu.git "$SRC" || {
+            echo "❌ Gagal clone susfs4ksu branch '$SUSFS_BRANCH'"
+            exit 1
+          }
+          KP="$SRC/kernel_patches"
+          PATCH=$(ls "$KP"/50_add_susfs_in_*.patch 2>/dev/null | head -n1 || true)
+          [ -n "$PATCH" ] || { echo "❌ Patch 50_add_susfs_in_* tidak ada, isi $KP:"; ls "$KP"; exit 1; }
+          echo "✔ Patch: $PATCH"
+
+          STAT_ADAPT=0
+          if perl -0ne 'exit(!/\terror = vfs_getattr\(&path, stat, request_mask, flags\);\n\tif \(error\)\n\t\tgoto out_path;\n/)' fs/stat.c; then
+            perl -0pi -e 's/(\terror = vfs_getattr\(&path, stat, request_mask, flags\);\n)\tif \(error\)\n\t\tgoto out_path;\n/$1/' fs/stat.c
+            STAT_ADAPT=1
+          fi
+
+          if ! patch -p1 --no-backup-if-mismatch < "$PATCH"; then
+            echo "❌ Patch SUSFS gagal. Hunk yang ditolak:"
+            for r in $(find . -name '*.rej' | sort); do echo "----- $r"; cat "$r"; done
+            exit 1
+          fi
+
+          if [ "$STAT_ADAPT" = 1 ]; then
+            perl -0pi -e 's/(\terror = vfs_getattr\(&path, stat, request_mask, flags\);\n)/$1\tif (error)\n\t\tgoto out_path;\n/' fs/stat.c
+          fi
+
+          cp -f "$KP/fs/susfs.c" fs/susfs.c
+          cp -f "$KP"/include/linux/susfs*.h include/linux/
+          grep -q 'susfs' fs/Makefile || echo 'obj-$(CONFIG_KSU_SUSFS) += susfs.o' >> fs/Makefile
+
+          MISS=0
+          chk() { grep -q "$1" "$2" || { echo "❌ Hook $1 tidak ada di $2"; MISS=1; }; }
+          chk ksu_handle_setresuid kernel/sys.c
+          chk ksu_handle_execveat fs/exec.c
+          chk ksu_handle_faccessat fs/open.c
+          chk ksu_handle_sys_read fs/read_write.c
+          chk ksu_handle_stat fs/stat.c
+          chk ksu_handle_vfs_fstat fs/stat.c
+          chk ksu_handle_sys_reboot kernel/reboot.c
+          chk ksu_handle_input_handle_event drivers/input/input.c
+          [ "$MISS" = 0 ] || exit 1
+
+          printf '%s\n' \
+            CONFIG_KSU_SUSFS_SUS_PATH=y \
+            CONFIG_KSU_SUSFS_SUS_MOUNT=y \
+            CONFIG_KSU_SUSFS_SUS_KSTAT=y \
+            CONFIG_KSU_SUSFS_SPOOF_UNAME=y \
+            CONFIG_KSU_SUSFS_ENABLE_LOG=y \
+            CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y \
+            CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y \
+            CONFIG_KSU_SUSFS_OPEN_REDIRECT=y \
+            CONFIG_KSU_SUSFS_SUS_MAP=y \
+            >> "arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
+
+          grep -E '^#define SUSFS_VERSION' include/linux/susfs.h || true
+          echo "SUSFS_ON=yes" >> $GITHUB_ENV
+
+      - name: "🌐 Apply BBRv3"
+        if: ${{ github.event.inputs.useBbrv3 == 'yes' }}
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        run: |
+          set -euo pipefail
+
+          PATCH_REF=70c394f16d82b0f85a4f07617630d82dde6d203c
+          PATCH_SHA=436c4e5a6e9cdc137e9e7440f1ef3a12d8b96f8dea58720f8c2ef861230dbdff
+          PATCH_FILE="$RUNNER_TEMP/bbr3.patch"
+          PATCH_URL="https://raw.githubusercontent.com/WildKernels/kernel_patches/${PATCH_REF}/common/bbrv3/0001-net-tcp-backport-BBRv3-to-android13-5.15-lts.patch"
+
+          curl -fsSL "$PATCH_URL" -o "$PATCH_FILE" || { echo "❌ Gagal unduh patch BBRv3"; exit 1; }
+          echo "$PATCH_SHA  $PATCH_FILE" | sha256sum -c - || { echo "❌ Checksum patch BBRv3 tidak cocok"; exit 1; }
+
+          if ! patch -p1 --no-backup-if-mismatch --forward --batch < "$PATCH_FILE"; then
+            echo "❌ Patch BBRv3 gagal. Hunk yang ditolak:"
+            for r in $(find . -name '*.rej' | sort); do echo "----- $r"; cat "$r"; done
+            exit 1
+          fi
+          test -f net/ipv4/tcp_bbr3.c || { echo "❌ tcp_bbr3.c tidak ada setelah patch"; exit 1; }
+
+          CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
+          set_config() {
+            local key="$1" value="$2"
+            if grep -q "^$key=" "$CONFIG_FILE"; then
+              sed -i "s|^$key=.*|$key=$value|" "$CONFIG_FILE"
+            elif grep -q "^# $key is not set" "$CONFIG_FILE"; then
+              sed -i "s|^# $key is not set|$key=$value|" "$CONFIG_FILE"
+            else
+              echo "$key=$value" >> "$CONFIG_FILE"
+            fi
+          }
+
+          for cfg in TCP_CONG_ADVANCED TCP_CONG_BBR TCP_CONG_CUBIC TCP_CONG_BBR3 DEFAULT_BBR3; do
+            set_config "CONFIG_$cfg" y
+          done
+          set_config CONFIG_DEFAULT_TCP_CONG '"bbr3"'
+
+          grep -E '^CONFIG_(TCP_CONG_BBR3|DEFAULT_BBR3|DEFAULT_TCP_CONG)=' "$CONFIG_FILE"
+          echo "✔ BBRv3 terpasang, default congestion control: bbr3"
+          echo "BBR3_ON=yes" >> $GITHUB_ENV
+
+      - name: "🎚️ Add Kprofiles"
+        if: ${{ github.event.inputs.useKprofiles == 'yes' }}
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        run: |
+          set -euo pipefail
+          D=drivers/misc/kprofiles
+          HIT=$(grep -rniE "kprofiles|kp_active_mode|cpu_input_boost|devfreq_boost" drivers kernel include || true)
+          {
+            echo "### Cek source untuk Kprofiles"
+            echo '```'
+            if [ -n "$HIT" ]; then printf '%s\n' "$HIT" | sed -n '1,40p'; else echo "TIDAK ADA"; fi
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          [ ! -e "$D" ] || { echo "❌ Kprofiles sudah ada di source, pakai useKprofiles=no"; exit 1; }
+          git clone --depth=1 https://github.com/beakthoven/Kprofiles "$D"
+          echo "Kprofiles commit: $(git -C "$D" rev-parse --short HEAD)"
+          rm -rf "$D/.git"
+          cat > "$D/kp_tune.c" << 'EOF'
+          // SPDX-License-Identifier: GPL-2.0
+          #include <linux/cpufreq.h>
+          #include <linux/init.h>
+          #include <linux/list.h>
+          #include <linux/module.h>
+          #include <linux/mutex.h>
+          #include <linux/pm_qos.h>
+          #include <linux/slab.h>
+          #include <linux/workqueue.h>
+
+          extern int kp_active_mode(void);
+          extern void kp_set_mode(unsigned int level);
+
+          static unsigned int battery_max_pct = 70;
+          module_param(battery_max_pct, uint, 0644);
+          static unsigned int perf_min_pct = 50;
+          module_param(perf_min_pct, uint, 0644);
+
+          struct kpt_req {
+          	struct list_head node;
+          	struct cpufreq_policy *policy;
+          	struct freq_qos_request min, max;
+          };
+
+          static LIST_HEAD(kpt_list);
+          static DEFINE_MUTEX(kpt_lock);
+          static struct delayed_work kpt_work;
+
+          static void kpt_apply(struct kpt_req *r, int mode)
+          {
+          	unsigned int top = r->policy->cpuinfo.max_freq / 100;
+          	s32 min = FREQ_QOS_MIN_DEFAULT_VALUE;
+          	s32 max = FREQ_QOS_MAX_DEFAULT_VALUE;
+
+          	if (mode == 1)
+          		max = top * clamp(battery_max_pct, 40U, 100U);
+          	else if (mode == 3)
+          		min = top * min(perf_min_pct, 80U);
+
+          	freq_qos_update_request(&r->max, max);
+          	freq_qos_update_request(&r->min, min);
+          }
+
+          static void kpt_poll(struct work_struct *work)
+          {
+          	struct kpt_req *r;
+          	int mode = kp_active_mode();
+
+          	mutex_lock(&kpt_lock);
+          	list_for_each_entry(r, &kpt_list, node)
+          		kpt_apply(r, mode);
+          	mutex_unlock(&kpt_lock);
+          	queue_delayed_work(system_power_efficient_wq, &kpt_work, 2 * HZ);
+          }
+
+          static int kpt_policy(struct notifier_block *nb, unsigned long event, void *data)
+          {
+          	struct cpufreq_policy *policy = data;
+          	struct kpt_req *r, *tmp;
+
+          	mutex_lock(&kpt_lock);
+          	if (event == CPUFREQ_CREATE_POLICY) {
+          		r = kzalloc(sizeof(*r), GFP_KERNEL);
+          		if (!r)
+          			goto out;
+          		r->policy = policy;
+          		if (freq_qos_add_request(&policy->constraints, &r->min, FREQ_QOS_MIN,
+          					 FREQ_QOS_MIN_DEFAULT_VALUE) < 0) {
+          			kfree(r);
+          			goto out;
+          		}
+          		if (freq_qos_add_request(&policy->constraints, &r->max, FREQ_QOS_MAX,
+          					 FREQ_QOS_MAX_DEFAULT_VALUE) < 0) {
+          			freq_qos_remove_request(&r->min);
+          			kfree(r);
+          			goto out;
+          		}
+          		list_add(&r->node, &kpt_list);
+          	} else if (event == CPUFREQ_REMOVE_POLICY) {
+          		list_for_each_entry_safe(r, tmp, &kpt_list, node) {
+          			if (r->policy != policy)
+          				continue;
+          			freq_qos_remove_request(&r->min);
+          			freq_qos_remove_request(&r->max);
+          			list_del(&r->node);
+          			kfree(r);
+          		}
+          	}
+          out:
+          	mutex_unlock(&kpt_lock);
+          	return NOTIFY_OK;
+          }
+
+          static struct notifier_block kpt_nb = { .notifier_call = kpt_policy };
+
+          static int __init kpt_init(void)
+          {
+          	int ret = cpufreq_register_notifier(&kpt_nb, CPUFREQ_POLICY_NOTIFIER);
+
+          	if (ret)
+          		return ret;
+          	kp_set_mode(0);
+          	INIT_DEFERRABLE_WORK(&kpt_work, kpt_poll);
+          	queue_delayed_work(system_power_efficient_wq, &kpt_work, 2 * HZ);
+          	return 0;
+          }
+          late_initcall(kpt_init);
+          EOF
+          echo 'obj-$(CONFIG_KPROFILES) += kp_tune.o' >> "$D/Makefile"
+          sed -i '$ s|^endmenu|source "drivers/misc/kprofiles/Kconfig"\nendmenu|' drivers/misc/Kconfig
+          grep -q 'kprofiles/Kconfig' drivers/misc/Kconfig || { echo "❌ Kconfig gagal diubah"; exit 1; }
+          echo 'obj-$(CONFIG_KPROFILES) += kprofiles/' >> drivers/misc/Makefile
+          CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
+          echo "CONFIG_KPROFILES=y" >> "$CONFIG_FILE"
+          NONE=$(grep -E '^[[:space:]]*config [A-Z0-9_]*NONE$' "$D/Kconfig" | awk '{print $2}' | head -n1 || true)
+          [ -n "$NONE" ] || { echo "❌ Opsi tanpa-auto tidak ditemukan:"; cat "$D/Kconfig"; exit 1; }
+          echo "CONFIG_${NONE}=y" >> "$CONFIG_FILE"
+          echo "✔ Kprofiles ditambahkan (CONFIG_${NONE}=y)"
+
+      - name: "⚙️ Configure kernel"
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        run: |
+          CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
+          test -f "$CONFIG_FILE" || { echo "❌ $CONFIG_FILE tidak ada"; exit 1; }
+
+          # localversion (-NAMA) sudah divalidasi dan dibuat di langkah pertama (LOCAL_VER_CLEAN)
+          LV="${LOCAL_VER_CLEAN:-}"
+          if [ -n "$LV" ]; then
+            echo "CONFIG_LOCALVERSION=\"${LV}\"" >> "$CONFIG_FILE"
+            echo "✔ Localversion: ${LV}"
+          fi
+
+          cat >> "$CONFIG_FILE" << 'EOF'
+          CONFIG_KALLSYMS=y
+          CONFIG_TMPFS_XATTR=y
+          CONFIG_TMPFS_POSIX_ACL=y
+          EOF
+
+          TICK="${{ github.event.inputs.tickRate }}"
+          if [ "$TICK" != "default" ]; then
+            HZ="${TICK%Hz}"
+            sed -i -E '/^(# )?CONFIG_HZ(_[0-9]+)?[= ]/d' "$CONFIG_FILE"
+            cat >> "$CONFIG_FILE" << EOF
+          CONFIG_HZ_${HZ}=y
+          CONFIG_HZ=${HZ}
+          CONFIG_NO_HZ_IDLE=y
+          EOF
+            echo "✔ Tick rate: ${HZ}Hz"
+          fi
+
+          OPT="${{ github.event.inputs.optimizationLevel }}"
+          if [ "$OPT" != "default" ]; then
+            sed -i -E '/^(# )?CONFIG_CC_OPTIMIZE_FOR_(PERFORMANCE_O3|PERFORMANCE|SIZE)[= ]/d' "$CONFIG_FILE"
+            case "$OPT" in
+              O2)
+                echo "CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y" >> "$CONFIG_FILE"
+                echo "✔ Optimisasi compiler: O2"
+                ;;
+              Os)
+                echo "CONFIG_CC_OPTIMIZE_FOR_SIZE=y" >> "$CONFIG_FILE"
+                echo "✔ Optimisasi compiler: Os"
+                ;;
+              O3)
+                grep -q '^config CC_OPTIMIZE_FOR_PERFORMANCE_O3$' init/Kconfig \
+                  || { echo "❌ Simbol CC_OPTIMIZE_FOR_PERFORMANCE_O3 tidak ada di init/Kconfig"; exit 1; }
+                sed -i '/^config CC_OPTIMIZE_FOR_PERFORMANCE_O3$/,/^config /{/^[[:space:]]*depends on ARC[[:space:]]*$/d}' init/Kconfig
+                if sed -n '/^config CC_OPTIMIZE_FOR_PERFORMANCE_O3$/,/^config CC_OPTIMIZE_FOR_SIZE$/p' init/Kconfig | grep -q 'depends on ARC'; then
+                  echo "❌ Kunci ARC masih ada di Kconfig O3"; exit 1;
+                fi
+
+                if ! grep -q 'CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3' Makefile; then
+                  sed -i '/^else ifdef CONFIG_CC_OPTIMIZE_FOR_SIZE$/i else ifdef CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3\nKBUILD_CFLAGS += -O3' Makefile
+                fi
+                grep -A1 'CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3' Makefile | grep -q -- '-O3' \
+                  || { echo "❌ Cabang -O3 di Makefile tidak ada"; exit 1; }
+
+                echo "CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3=y" >> "$CONFIG_FILE"
+                echo "✔ Optimisasi compiler: O3"
+                ;;
+            esac
+          fi
+
+      - name: "🔍 Cek KERNELRELEASE (deteksi dini)"
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        run: |
+          set -uo pipefail
+
+          # Hanya memeriksa, tidak mengubah apa pun di source.
+
+          # KERNELRELEASE asli: dibuat lewat defconfig + prepare (tanpa compile kernel).
+          #    Jika langkah ini sendiri gagal, hanya peringatan; build utama tetap lanjut.
+          KR_OUT="$RUNNER_TEMP/kr"
+          rm -rf "$KR_OUT"
+          MK="make -s O=$KR_OUT ARCH=arm64 LLVM=1 HOSTCC=/usr/bin/gcc HOSTCXX=/usr/bin/g++"
+          if timeout 900 $MK "${{ env.DEFCONFIG_FILE }}" > "$RUNNER_TEMP/kr_defconfig.log" 2>&1 \
+             && timeout 900 $MK prepare > "$RUNNER_TEMP/kr_prepare.log" 2>&1 \
+             && [ -f "$KR_OUT/include/config/kernel.release" ]; then
+            REL=$(cat "$KR_OUT/include/config/kernel.release")
+            echo "ℹ️ KERNELRELEASE : [$REL]"
+            echo "ℹ️ Hex:"
+            printf '%s' "$REL" | od -c | head -n 5
+            case "$REL" in
+              *[[:space:]]*)
+                echo "❌ KERNELRELEASE mengandung spasi/newline, modules_install pasti gagal."
+                echo "   Lihat hex di atas untuk letak karakternya."
+                echo "   Isi file localversion* di source:"
+                find . -maxdepth 2 -name 'localversion*' -type f -exec sh -c 'echo "--- $1"; od -c "$1" | head -n 3' _ {} \;
+                exit 1
+                ;;
+            esac
+            echo "✔ KERNELRELEASE bersih (tanpa whitespace)"
+          else
+            echo "⚠️ Tidak bisa membuat kernel.release di tahap awal, pengecekan dilewati."
+            tail -n 15 "$RUNNER_TEMP/kr_defconfig.log" "$RUNNER_TEMP/kr_prepare.log" 2>/dev/null || true
+          fi
+          rm -rf "$KR_OUT"
+
+      - name: "🔨 Build kernel"
+        working-directory: ${{ env.WORK_DIR }}
+        run: |
+          which clang
+          which gcc
+          which as
+          clang --version
+          CLANG_BIN_DIR="$WORK_DIR/prebuilts/clang/host/linux-x86/clang-r450784e/bin"
+          CLANG_LIB_DIRS=$(find "$WORK_DIR/prebuilts/clang/host/linux-x86/clang-r450784e" -maxdepth 3 -type d -name 'lib*' 2>/dev/null | tr '\n' ':' | sed 's/:$//')
+          export COMPILER_PATH=/usr/bin
+          export PATH="$CLANG_BIN_DIR:/usr/bin:/bin:$PATH"
+          [ -n "$CLANG_LIB_DIRS" ] && export LD_LIBRARY_PATH="${CLANG_LIB_DIRS}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          EXTRA_LD=""
+          [ -x "$CLANG_BIN_DIR/ld.lld" ] && EXTRA_LD="LD=ld.lld"
+          ld.lld --version || { echo "❌ ld.lld tidak bisa dijalankan sebelum build"; exit 1; }
+          LTO=thin BUILD_CONFIG=${{ env.kernelDir }}/${{ env.kernelName }}/build.config.gki.aarch64 \
+          build/build.sh -j$(nproc --all) $EXTRA_LD HOSTCC=/usr/bin/gcc HOSTCXX=/usr/bin/g++ HOSTLD=/usr/bin/ld HOSTAR=/usr/bin/ar HOSTCFLAGS= HOSTLDFLAGS=
+
+      - name: "✅ Verifikasi hasil build"
+        working-directory: ${{ env.WORK_DIR }}
+        run: |
+          fail() { echo "❌ $1"; exit 1; }
+
+          check_opt() {
+            CMDS=$(find out -type f \( -name '.core.o.cmd' -o -name '.fair.o.cmd' -o -name '.exec.o.cmd' \) | head -n5)
+            [ -n "$CMDS" ] || fail "File .cmd hasil compile tidak ditemukan, $1 tidak bisa dibuktikan"
+            for f in $CMDS; do
+              if grep -q -- " -$1 " "$f" && ! grep -q -- " -$2 " "$f"; then
+                echo "✔ -$1 terbukti di $f"
+              else
+                echo "❌ $f tidak memakai -$1:"; grep -o -- ' -O[0-9sz] ' "$f" | sort | uniq -c
+                exit 1
+              fi
+            done
+          }
+
+          test -f out/dist/Image || fail "Image tidak ditemukan"
+
+          EXPECT=$(prebuilts/clang/host/linux-x86/clang-r450784e/bin/clang --version | grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+')
+          EXPECT_FULL=$(prebuilts/clang/host/linux-x86/clang-r450784e/bin/clang --version | grep -m1 -oE 'clang version [^)[:space:]]+')
+          GOT=$(strings out/dist/Image | grep -E 'Linux version 5\.15|clang version' | head -n5 || true)
+          echo "ℹ️ Compiler terunduh : ${EXPECT_FULL:-$EXPECT}"
+          echo "ℹ️ Tampilan di Image:"
+          echo "$GOT"
+          echo "$GOT" | grep -qF "$EXPECT" || fail "Image tidak dikompilasi dengan $EXPECT"
+
+          if [ -n "${SRC_VERSION:-}" ]; then
+            strings out/dist/Image | grep -qF "Linux version ${SRC_VERSION}" \
+              && echo "✔ Image bersumber dari kernel ${SRC_VERSION}" \
+              || fail "String 'Linux version ${SRC_VERSION}' tidak ditemukan di Image"
+          fi
+
+          CFG=$(find out -type f -name .config -path '*common*' | head -n1)
+          echo "ℹ️ .config: ${CFG:-tidak ditemukan}"
+          [ -n "$CFG" ] && grep -E '^CONFIG_HZ(_[0-9]+)?=|^CONFIG_CC_OPTIMIZE|^CONFIG_CC_VERSION_TEXT=' "$CFG" || true
+
+          if [ -n "$CFG" ]; then
+            grep -E '^CONFIG_BBG|^CONFIG_LSM=' "$CFG" || true
+            grep -q '^CONFIG_BBG=y' "$CFG" || fail "CONFIG_BBG tidak aktif di .config"
+            grep '^CONFIG_LSM=' "$CFG" | grep -q baseband_guard || fail "baseband_guard tidak ada di CONFIG_LSM"
+          fi
+
+          OPT="${{ github.event.inputs.optimizationLevel }}"
+          if [ "$OPT" = "O3" ]; then
+            [ -n "$CFG" ] && grep -q '^CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3=y' "$CFG" \
+              || fail "CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3=y tidak ada di .config"
+            echo "✔ .config: CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3=y"
+            check_opt O3 O2
+          elif [ "$OPT" = "O2" ]; then
+            check_opt O2 O3
+          fi
+
+          if [ "${{ github.event.inputs.useKprofiles }}" = "yes" ]; then
+            [ -n "$CFG" ] && grep -q '^CONFIG_KPROFILES=y' "$CFG" || fail "CONFIG_KPROFILES tidak aktif di .config"
+            strings out/dist/Image | grep -q 'kp_tune\.' || fail "kp_tune tidak ada di Image"
+            echo "✔ Kprofiles aktif"
+          fi
+
+          if [ "${{ github.event.inputs.useBbrv3 }}" = "yes" ]; then
+            if [ -n "$CFG" ]; then
+              grep -E '^CONFIG_(TCP_CONG_BBR3|DEFAULT_TCP_CONG)=' "$CFG" || true
+              grep -q '^CONFIG_TCP_CONG_BBR3=y' "$CFG" || fail "CONFIG_TCP_CONG_BBR3 tidak aktif di .config"
+              grep -q '^CONFIG_DEFAULT_TCP_CONG="bbr3"' "$CFG" || fail "Default TCP congestion control bukan bbr3"
+            fi
+            strings out/dist/Image | grep -qx 'bbr3' \
+              && echo "✔ BBRv3 terdeteksi di Image" \
+              || fail "String bbr3 tidak ditemukan di Image"
+          fi
+
+          if [ "${{ matrix.variant }}" = "ksu" ]; then
+            if [ -n "$CFG" ]; then
+              grep -E '^CONFIG_KSU' "$CFG" || true
+              grep -q '^CONFIG_KSU=y' "$CFG" || fail "CONFIG_KSU tidak aktif di .config"
+              if [ "${{ github.event.inputs.useSusfs }}" = "yes" ]; then
+                grep -q '^CONFIG_KSU_SUSFS=y' "$CFG" || fail "CONFIG_KSU_SUSFS tidak aktif di .config"
+                grep -q '^CONFIG_KSU_TRACEPOINT_HOOK=y' "$CFG" && fail "Tracepoint hook masih aktif bareng SUSFS"
+              fi
+            fi
+            strings out/dist/Image | grep -qiE 'kernelsu|bakasu|ksu_' \
+              && echo "✔ BakaSU terdeteksi di Image" \
+              || fail "String BakaSU/KernelSU tidak ditemukan di Image"
+          else
+            if [ -n "$CFG" ] && grep -q '^CONFIG_KSU=y' "$CFG"; then
+              fail "Varian noksu ternyata mengandung KSU"
+            fi
+          fi
+
+      - name: "📁 Kumpulkan hasil"
+        working-directory: ${{ env.WORK_DIR }}
+        run: |
+          mkdir -p pkg
+          cp out/dist/Image pkg/Image
+          EXPECT=$(prebuilts/clang/host/linux-x86/clang-r450784e/bin/clang --version | grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+')
+          printf 'KSU_HASH=%s\nSUSFS=%s\nCLANG_CREDIT_LABEL="%s"\nCLANG_CREDIT_DETAIL="%s"\nCLANG_EXPECT="%s"\nBBR3=%s\nSRC_VERSION=%s\n' "${KSU_HASH:-}" "${SUSFS_ON:-no}" "${CLANG_CREDIT_LABEL:-}" "${CLANG_CREDIT_DETAIL:-}" "$EXPECT" "${BBR3_ON:-no}" "${SRC_VERSION:-}" > pkg/info.env
+
+      - name: "📤 Upload Image"
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-${{ matrix.variant }}
+          path: ${{ env.WORK_DIR }}/pkg
+          retention-days: 1
+
+  Package-Zip:
+    name: "📦 Package ZIP"
+    needs: Build-Kernel
+    runs-on: ubuntu-24.04
+    env:
+      IN_NAME: ${{ github.event.inputs.kernelName }}
+      IN_SRC_URL: ${{ github.event.inputs.kernelSourceURL }}
+      IN_SRC_BRANCH: ${{ github.event.inputs.kernelBranch }}
+    steps:
+      - name: "📥 Download Image"
+        uses: actions/download-artifact@v4
+        with:
+          pattern: kernel-*
+          path: parts
+
+      - name: "📦 Create flashable ZIP"
+        run: |
+          set -euo pipefail
+          BUILD_TIME=$(date +'%Y-%m-%d')
+
+          # Nama kernel: sama seperti di build (spasi dibuang, "-" depan dibuang)
+          NAME=$(printf '%s' "${IN_NAME:-VING}" | perl -CS -0777 -pe 's/[\s\x{200B}\x{FEFF}]+//g')
+          NAME="${NAME#-}"
+          [ -n "$NAME" ] || NAME="VING"
+          # Nama zip: ASCII saja (emoji dibuang)
+          ZIP_BASE=$(printf '%s' "$NAME" | LC_ALL=C tr -cd 'A-Za-z0-9._-')
+          [ -n "$ZIP_BASE" ] || ZIP_BASE="Kernel"
+          echo "✔ Nama kernel: [$NAME] | nama zip: [$ZIP_BASE]"
+
+          KSU_HASH=""
+          SUSFS="no"
+          CLANG_CREDIT_LABEL=""
+          CLANG_CREDIT_DETAIL=""
+          [ -f parts/kernel-ksu/info.env ] && . parts/kernel-ksu/info.env
+          if [ -z "$CLANG_CREDIT_LABEL" ]; then
+            CLANG_CREDIT_LABEL=$(grep -h '^CLANG_CREDIT_LABEL=' parts/*/info.env | head -n1 | cut -d= -f2- | tr -d '"' || true)
+          fi
+          if [ -z "$CLANG_CREDIT_DETAIL" ]; then
+            CLANG_CREDIT_DETAIL=$(grep -h '^CLANG_CREDIT_DETAIL=' parts/*/info.env | head -n1 | cut -d= -f2- | tr -d '"' || true)
+          fi
+          BBR3=$(grep -h '^BBR3=' parts/*/info.env | head -n1 | cut -d= -f2- || true)
+          SRC_VERSION=$(grep -h '^SRC_VERSION=' parts/*/info.env | head -n1 | cut -d= -f2- || true)
+          EXPECT=$(grep -h '^CLANG_EXPECT=' parts/*/info.env | head -n1 | cut -d= -f2- | tr -d '"')
+          [ -n "$EXPECT" ] || { echo "❌ CLANG_EXPECT tidak ada di info.env"; exit 1; }
+
+          git clone --depth=1 https://github.com/topnotchfreaks/AnyKernel3 -b master AnyKernel3
+
+          echo "ℹ️ File besar bawaan repo AnyKernel3 (dihapus agar tidak ada kernel lama):"
+          find AnyKernel3 -type f -size +5M -not -path '*/.git/*' -print -delete
+
+          COUNT=0
+          if [ -f parts/kernel-ksu/Image ]; then
+            cp parts/kernel-ksu/Image AnyKernel3/Image.ksu
+            COUNT=$((COUNT+1))
+          fi
+          if [ -f parts/kernel-noksu/Image ]; then
+            cp parts/kernel-noksu/Image AnyKernel3/Image.noksu
+            COUNT=$((COUNT+1))
+          fi
+          [ "$COUNT" -ge 1 ] || { echo "❌ Tidak ada Image sama sekali"; exit 1; }
+
+          sed -i "s/^kernel.string=.*/kernel.string=${NAME} Kernel/" AnyKernel3/anykernel.sh
+          sed -i '/^device\.name[0-9]*=/d' AnyKernel3/anykernel.sh
+          sed -i 's/^do\.devicecheck=.*/do.devicecheck=1\ndevice.name1=sapphire\ndevice.name2=sapphiren/' AnyKernel3/anykernel.sh
+
+          if [ "$COUNT" -eq 1 ]; then
+            mv AnyKernel3/Image.* AnyKernel3/Image
+            echo "ℹ️ Satu varian saja, tanpa menu pilihan"
+          else
+            if grep -qiE 'KEY_VOLUME|getevent|keycheck|Image\.ksu|Image\.noksu' AnyKernel3/anykernel.sh; then
+              echo "✔ anykernel.sh sudah punya menu pilihan, dipakai apa adanya"
+            else
+              echo "⚠️ Menu tidak ditemukan, memasang script pemilih"
+              cat > AnyKernel3/choose_ksu.sh << 'EOF'
+          H="${home:-/tmp/anykernel}"
+          GE=$(command -v getevent 2>/dev/null || echo /system/bin/getevent)
+          TO=""
+          command -v timeout >/dev/null 2>&1 && TO="timeout 1"
+          CHOICE=""
+          ui_print " "
+          ui_print "================================"
+          ui_print "  Pilih varian kernel:"
+          ui_print "    Vol (+) = BakaSU"
+          ui_print "    Vol (-) = Tanpa KSU"
+          ui_print "  (15 detik, default: BakaSU)"
+          ui_print "================================"
+          if [ -x "$GE" ] || command -v getevent >/dev/null 2>&1; then
+            i=0
+            while [ $i -lt 15 ] && [ -z "$CHOICE" ]; do
+              K=$($TO $GE -qlc 1 2>/dev/null | awk '{print $3}' | grep -m1 'KEY_VOLUME')
+              case "$K" in
+                KEY_VOLUMEUP)   CHOICE=ksu ;;
+                KEY_VOLUMEDOWN) CHOICE=noksu ;;
+              esac
+              i=$((i+1))
+            done
+          fi
+          [ -z "$CHOICE" ] && CHOICE=ksu
+          if [ "$CHOICE" = "noksu" ]; then
+            ui_print "- Dipilih: Tanpa KSU"
+            mv "$H/Image.noksu" "$H/Image"; rm -f "$H/Image.ksu"
+          else
+            ui_print "- Dipilih: BakaSU"
+            mv "$H/Image.ksu" "$H/Image"; rm -f "$H/Image.noksu"
+          fi
+          EOF
+              if grep -qE '^(dump_boot|split_boot)' AnyKernel3/anykernel.sh; then
+                sed -i '0,/^\(dump_boot\|split_boot\)/s//. ${home:-\/tmp\/anykernel}\/choose_ksu.sh;\n&/' AnyKernel3/anykernel.sh
+                echo "✔ Hook pemilih varian dipasang"
+              else
+                echo "⚠️ dump_boot/split_boot tidak ditemukan, pakai BakaSU saja"
+                mv AnyKernel3/Image.ksu AnyKernel3/Image
+                rm -f AnyKernel3/Image.noksu AnyKernel3/choose_ksu.sh
+              fi
+            fi
+          fi
+
+          printf '%s\n' 'ui_print " "' >> AnyKernel3/anykernel.sh
+          printf 'ui_print "%s Kernel"\n' "$NAME" >> AnyKernel3/anykernel.sh
+          if printf '%s' "${IN_SRC_URL:-}" | grep -qi 'googlesource.com'; then
+            printf '%s\n' \
+              'ui_print "Credits:"' \
+              'ui_print " - Google (AOSP): Android Common Kernel / GKI source"' \
+              >> AnyKernel3/anykernel.sh
+          else
+            printf '%s\n' \
+              'ui_print "Credits:"' \
+              'ui_print " - Angel (The-Angel-Place-Sapphire): kernel source"' \
+              'ui_print " - saroj-nokia: kernel fork"' \
+              >> AnyKernel3/anykernel.sh
+          fi
+          printf '%s\n' \
+            'ui_print " - Zepharo / topnotchfreaks: kernel builder"' \
+            'ui_print " - osm0sis: AnyKernel3"' \
+            'ui_print " - BakaSU Team: root"' \
+            'ui_print " - showdo / vc-teahouse: Baseband-guard"' \
+            'ui_print " - Google, Linux, Qualcomm CLO: base kernel"' \
+            >> AnyKernel3/anykernel.sh
+
+          echo "$NAME Kernel - Redmi Note 13 4G (sapphire, sapphiren)" > AnyKernel3/CREDITS.txt
+          if printf '%s' "${IN_SRC_URL:-}" | grep -qi 'googlesource.com'; then
+            printf '\nSource : %s (branch: %s, Linux %s)\n' "$IN_SRC_URL" "${IN_SRC_BRANCH:-}" "${SRC_VERSION:-?}" >> AnyKernel3/CREDITS.txt
+          else
+            printf '\nSource : https://github.com/saroj-nokia/kernel_xiaomi_sapphire\nBased on: https://github.com/The-Angel-Place-Sapphire/kernel_xiaomi_sapphire\n' >> AnyKernel3/CREDITS.txt
+          fi
+          cat >> AnyKernel3/CREDITS.txt << 'EOF'
+          Packaging: https://github.com/osm0sis/AnyKernel3
+          Root: https://github.com/Baka-SU/BakaSU
+          Baseband-guard: https://github.com/vc-teahouse/Baseband-guard
+          License: GPLv2
+          EOF
+
+          if [ "${{ github.event.inputs.useKprofiles }}" = "yes" ]; then
+            printf '%s\n' 'ui_print " - Dakkshesh (beakthoven): Kprofiles"' >> AnyKernel3/anykernel.sh
+            echo "Kprofiles: https://github.com/beakthoven/Kprofiles" >> AnyKernel3/CREDITS.txt
+          fi
+
+          if [ "$SUSFS" = "yes" ]; then
+            printf '%s\n' 'ui_print " - simonpunk: SUSFS"' >> AnyKernel3/anykernel.sh
+            echo "SUSFS: https://gitlab.com/simonpunk/susfs4ksu" >> AnyKernel3/CREDITS.txt
+          fi
+
+          if [ -n "$CLANG_CREDIT_LABEL" ]; then
+            printf 'ui_print " - %s: compiler"\n' "$CLANG_CREDIT_LABEL" >> AnyKernel3/anykernel.sh
+            echo "Clang: ${CLANG_CREDIT_DETAIL:-$CLANG_CREDIT_LABEL}" >> AnyKernel3/CREDITS.txt
+          fi
+
+          if [ "$BBR3" = "yes" ]; then
+            printf '%s\n' 'ui_print " - Google / WildKernels: BBRv3"' >> AnyKernel3/anykernel.sh
+            echo "BBRv3: https://github.com/google/bbr (backport: https://github.com/WildKernels/kernel_patches)" >> AnyKernel3/CREDITS.txt
+          fi
+
+          echo "===== CEK compiler tiap kernel di dalam zip (harus $EXPECT) ====="
+          for f in $(find AnyKernel3 -type f -size +5M -not -path '*/.git/*'); do
+            GOT=$(grep -a -m1 -oE 'Linux version 5\.15[^#]*' "$f" || true)
+            echo "ℹ️ ${f#AnyKernel3/}: ${GOT:-tanpa string kernel}"
+            echo "$GOT" | grep -qF "$EXPECT" || { echo "❌ ${f#AnyKernel3/} bukan hasil build dengan $EXPECT"; exit 1; }
+          done
+
+          SUFFIX=""
+          [ -n "$KSU_HASH" ] && SUFFIX="_BakaSU-${KSU_HASH}"
+          [ "$SUSFS" = "yes" ] && SUFFIX="${SUFFIX}_SUSFS"
+          [ "$BBR3" = "yes" ] && SUFFIX="${SUFFIX}_BBRv3"
+          ZIP_NAME="${ZIP_BASE}-Kernel${SUFFIX}_${BUILD_TIME}.zip"
+          cd AnyKernel3
+          zip -r9 "../$ZIP_NAME" * -x '.git/*'
+          cd ..
+          echo "ZIP_PATH=$(pwd)/$ZIP_NAME" >> $GITHUB_ENV
+          echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
+
+      - name: "📤 Upload final package"
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIP_NAME }}
+          path: ${{ env.ZIP_PATH }}
+          retention-days: 7
