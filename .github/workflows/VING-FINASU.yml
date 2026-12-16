@@ -138,6 +138,14 @@ on:
         options:
           - "yes"
           - "no"
+      useKprofiles:
+        description: "Tambah Kprofiles (kerangka profil, tanpa auto)"
+        required: false
+        type: choice
+        default: "no"
+        options:
+          - "no"
+          - "yes"
 
 jobs:
   Build-Kernel:
@@ -882,6 +890,143 @@ jobs:
           echo "✔ BBRv3 terpasang, default congestion control: bbr3"
           echo "BBR3_ON=yes" >> $GITHUB_ENV
 
+      - name: "🎚️ Add Kprofiles"
+        if: ${{ github.event.inputs.useKprofiles == 'yes' }}
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        run: |
+          set -euo pipefail
+          D=drivers/misc/kprofiles
+          HIT=$(grep -rniE "kprofiles|kp_active_mode|cpu_input_boost|devfreq_boost" drivers kernel include || true)
+          {
+            echo "### Cek source untuk Kprofiles"
+            echo '```'
+            if [ -n "$HIT" ]; then printf '%s\n' "$HIT" | sed -n '1,40p'; else echo "TIDAK ADA"; fi
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          [ ! -e "$D" ] || { echo "❌ Kprofiles sudah ada di source, pakai useKprofiles=no"; exit 1; }
+          git clone --depth=1 https://github.com/beakthoven/Kprofiles "$D"
+          echo "Kprofiles commit: $(git -C "$D" rev-parse --short HEAD)"
+          rm -rf "$D/.git"
+          cat > "$D/kp_tune.c" << 'EOF'
+          // SPDX-License-Identifier: GPL-2.0
+          #include <linux/cpufreq.h>
+          #include <linux/init.h>
+          #include <linux/list.h>
+          #include <linux/module.h>
+          #include <linux/mutex.h>
+          #include <linux/pm_qos.h>
+          #include <linux/slab.h>
+          #include <linux/workqueue.h>
+
+          extern int kp_active_mode(void);
+          extern void kp_set_mode(unsigned int level);
+
+          static unsigned int battery_max_pct = 70;
+          module_param(battery_max_pct, uint, 0644);
+          static unsigned int perf_min_pct = 50;
+          module_param(perf_min_pct, uint, 0644);
+
+          struct kpt_req {
+          	struct list_head node;
+          	struct cpufreq_policy *policy;
+          	struct freq_qos_request min, max;
+          };
+
+          static LIST_HEAD(kpt_list);
+          static DEFINE_MUTEX(kpt_lock);
+          static struct delayed_work kpt_work;
+
+          static void kpt_apply(struct kpt_req *r, int mode)
+          {
+          	unsigned int top = r->policy->cpuinfo.max_freq / 100;
+          	s32 min = FREQ_QOS_MIN_DEFAULT_VALUE;
+          	s32 max = FREQ_QOS_MAX_DEFAULT_VALUE;
+
+          	if (mode == 1)
+          		max = top * clamp(battery_max_pct, 40U, 100U);
+          	else if (mode == 3)
+          		min = top * min(perf_min_pct, 80U);
+
+          	freq_qos_update_request(&r->max, max);
+          	freq_qos_update_request(&r->min, min);
+          }
+
+          static void kpt_poll(struct work_struct *work)
+          {
+          	struct kpt_req *r;
+          	int mode = kp_active_mode();
+
+          	mutex_lock(&kpt_lock);
+          	list_for_each_entry(r, &kpt_list, node)
+          		kpt_apply(r, mode);
+          	mutex_unlock(&kpt_lock);
+          	queue_delayed_work(system_power_efficient_wq, &kpt_work, 2 * HZ);
+          }
+
+          static int kpt_policy(struct notifier_block *nb, unsigned long event, void *data)
+          {
+          	struct cpufreq_policy *policy = data;
+          	struct kpt_req *r, *tmp;
+
+          	mutex_lock(&kpt_lock);
+          	if (event == CPUFREQ_CREATE_POLICY) {
+          		r = kzalloc(sizeof(*r), GFP_KERNEL);
+          		if (!r)
+          			goto out;
+          		r->policy = policy;
+          		if (freq_qos_add_request(&policy->constraints, &r->min, FREQ_QOS_MIN,
+          					 FREQ_QOS_MIN_DEFAULT_VALUE) < 0) {
+          			kfree(r);
+          			goto out;
+          		}
+          		if (freq_qos_add_request(&policy->constraints, &r->max, FREQ_QOS_MAX,
+          					 FREQ_QOS_MAX_DEFAULT_VALUE) < 0) {
+          			freq_qos_remove_request(&r->min);
+          			kfree(r);
+          			goto out;
+          		}
+          		list_add(&r->node, &kpt_list);
+          	} else if (event == CPUFREQ_REMOVE_POLICY) {
+          		list_for_each_entry_safe(r, tmp, &kpt_list, node) {
+          			if (r->policy != policy)
+          				continue;
+          			freq_qos_remove_request(&r->min);
+          			freq_qos_remove_request(&r->max);
+          			list_del(&r->node);
+          			kfree(r);
+          		}
+          	}
+          out:
+          	mutex_unlock(&kpt_lock);
+          	return NOTIFY_OK;
+          }
+
+          static struct notifier_block kpt_nb = { .notifier_call = kpt_policy };
+
+          static int __init kpt_init(void)
+          {
+          	int ret = cpufreq_register_notifier(&kpt_nb, CPUFREQ_POLICY_NOTIFIER);
+
+          	if (ret)
+          		return ret;
+          	kp_set_mode(0);
+          	INIT_DEFERRABLE_WORK(&kpt_work, kpt_poll);
+          	queue_delayed_work(system_power_efficient_wq, &kpt_work, 2 * HZ);
+          	return 0;
+          }
+          late_initcall(kpt_init);
+          EOF
+          echo 'obj-$(CONFIG_KPROFILES) += kp_tune.o' >> "$D/Makefile"
+          sed -i '$ s|^endmenu|source "drivers/misc/kprofiles/Kconfig"\nendmenu|' drivers/misc/Kconfig
+          grep -q 'kprofiles/Kconfig' drivers/misc/Kconfig || { echo "❌ Kconfig gagal diubah"; exit 1; }
+          echo 'obj-$(CONFIG_KPROFILES) += kprofiles/' >> drivers/misc/Makefile
+          CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
+          echo "CONFIG_KPROFILES=y" >> "$CONFIG_FILE"
+          NONE=$(grep -E '^[[:space:]]*config [A-Z0-9_]*NONE$' "$D/Kconfig" | awk '{print $2}' | head -n1 || true)
+          [ -n "$NONE" ] || { echo "❌ Opsi tanpa-auto tidak ditemukan:"; cat "$D/Kconfig"; exit 1; }
+          echo "CONFIG_${NONE}=y" >> "$CONFIG_FILE"
+          echo "✔ Kprofiles ditambahkan (CONFIG_${NONE}=y)"
+
       - name: "⚙️ Configure kernel"
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         run: |
@@ -1073,6 +1218,12 @@ jobs:
             check_opt O3 O2
           elif [ "$OPT" = "O2" ]; then
             check_opt O2 O3
+          fi
+
+          if [ "${{ github.event.inputs.useKprofiles }}" = "yes" ]; then
+            [ -n "$CFG" ] && grep -q '^CONFIG_KPROFILES=y' "$CFG" || fail "CONFIG_KPROFILES tidak aktif di .config"
+            strings out/dist/Image | grep -q 'kp_tune\.' || fail "kp_tune tidak ada di Image"
+            echo "✔ Kprofiles aktif"
           fi
 
           if [ "${{ github.event.inputs.useBbrv3 }}" = "yes" ]; then
@@ -1270,6 +1421,11 @@ jobs:
           Baseband-guard: https://github.com/vc-teahouse/Baseband-guard
           License: GPLv2
           EOF
+
+          if [ "${{ github.event.inputs.useKprofiles }}" = "yes" ]; then
+            printf '%s\n' 'ui_print " - Dakkshesh (beakthoven): Kprofiles"' >> AnyKernel3/anykernel.sh
+            echo "Kprofiles: https://github.com/beakthoven/Kprofiles" >> AnyKernel3/CREDITS.txt
+          fi
 
           if [ "$SUSFS" = "yes" ]; then
             printf '%s\n' 'ui_print " - simonpunk: SUSFS (Inline)"' >> AnyKernel3/anykernel.sh
