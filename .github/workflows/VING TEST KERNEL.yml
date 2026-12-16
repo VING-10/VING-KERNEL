@@ -1,31 +1,36 @@
-name: "Cek source saroj untuk Kprofiles"
+name: "Cek Kprofiles Zepharo"
 on:
   workflow_dispatch:
+    inputs:
+      branch:
+        description: "Branch topnotchfreaks/kernel_msm-5.15"
+        required: true
+        type: string
+        default: "zepharo"
 jobs:
   cek:
     runs-on: ubuntu-24.04
     steps:
       - name: "Ambil source (sebagian)"
+        env:
+          BR: ${{ inputs.branch }}
         run: |
-          git clone --depth=1 --filter=blob:none --sparse -b lineage-23.2 https://github.com/saroj-nokia/kernel_xiaomi_sapphire k
-          git -C k sparse-checkout set arch/arm64/configs arch/arm64/boot/dts drivers/cpufreq drivers/misc drivers/soc/qcom kernel/sched include/linux
+          git clone --depth=1 --filter=blob:none --sparse -b "$BR" https://github.com/topnotchfreaks/kernel_msm-5.15 k
+          git -C k sparse-checkout set drivers kernel include arch/arm64/configs
       - name: "Buat laporan"
         working-directory: k
         run: |
           R="$GITHUB_WORKSPACE/laporan.txt"
-          cari() { echo; echo "=== $1"; shift; "$@" 2>/dev/null | head -n 60 || true; }
           {
-            cari "commit" git log -1 --format='%H %cd'
-            cari "Kprofiles / boost" grep -rniE 'kprofiles|cpu_input_boost|devfreq_boost' drivers kernel include
-            cari "driver cpufreq qcom" ls drivers/cpufreq/qcom-cpufreq-hw.c drivers/cpufreq/Makefile
-            cari "asal tabel frekuensi" grep -nE 'LUT|freq_table|lut_' drivers/cpufreq/qcom-cpufreq-hw.c
-            cari "WALT" ls kernel/sched/walt
-            cari "pembatas frekuensi (freq_qos)" grep -rn 'freq_qos_add_request' drivers/cpufreq drivers/soc/qcom kernel/sched
-            cari "defconfig sapphire/bengal" find arch/arm64/configs -iname '*sapphire*' -o -iname '*bengal*'
-            cari "opsi cpufreq & walt" grep -rE 'CPU_FREQ|SCHED_WALT|QCOM_CPUFREQ|MSM_PERFORMANCE' arch/arm64/configs/gki_defconfig arch/arm64/configs/vendor
+            echo "=== commit"; git log -1 --format='%H %cd'
+            echo "=== pemakaian Kprofiles"
+            grep -rnE 'kp_active_mode|kp_set_mode|kp_notifier|CONFIG_KPROFILES' drivers kernel include arch/arm64/configs || echo "TIDAK ADA"
+            echo "=== konteks di luar folder kprofiles"
+            for f in $(grep -rlE 'kp_active_mode|kp_notifier' drivers kernel | grep -v '/kprofiles/'); do
+              echo "--- $f"; grep -nE -B8 -A14 'kp_active_mode\(\)|kp_notifier_register' "$f" || true
+            done
           } > "$R"
-          { echo '```'; cat "$R"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: laporan-saroj
+          name: laporan-zepharo
           path: laporan.txt
