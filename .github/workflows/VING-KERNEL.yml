@@ -141,7 +141,7 @@ on:
         type: string
         default: "gki-android13-5.15"
       clangProvider:
-        description: "Sumber Clang"
+        description: "Sumber Clang (slimllvm = Slim LLVM resmi kernel.org, versi stabil terbaru)"
         required: true
         type: choice
         default: "aosp"
@@ -151,6 +151,7 @@ on:
           - "neutron"
           - "zyc"
           - "weebx"
+          - "slimllvm"
       aospClangBranch:
         description: "Branch prioritas Google AOSP Clang (jika clangProvider = aosp)"
         required: false
@@ -555,6 +556,25 @@ jobs:
                 DEFAULT_URL=$(resolve_newest_asset "XSans0/WeebX-Clang" '\.(tar\.(gz|zst|xz)|tgz|txz)$')
                 [ -n "$DEFAULT_URL" ] || DEFAULT_URL=$(resolve_latest_asset "XSans0/WeebX-Clang" '\.(tar\.(gz|zst|xz)|tgz|txz)$')
                 ;;
+              slimllvm)
+                # Slim LLVM (Nathan Chancellor, kernel.org): dibangun dari tag llvmorg-<versi>, dioptimasi PGO
+                CREDIT_LABEL="Slim LLVM (kernel.org)"
+                SLIM_BASE="https://kernel.org/pub/tools/llvm"
+                SLIM_FILE=""
+                for SLIM_PAGE in "${SLIM_BASE}/" "${SLIM_BASE}/files/"; do
+                  SLIM_FILE=$(curl -fsSL --retry 3 "$SLIM_PAGE" 2>/dev/null \
+                    | grep -oE 'llvm-[0-9]+\.[0-9]+\.[0-9]+-x86_64\.tar\.xz' \
+                    | sort -uV | tail -n1 || true)
+                  [ -n "$SLIM_FILE" ] && break
+                done
+                if [ -n "$SLIM_FILE" ]; then
+                  DEFAULT_URL="${SLIM_BASE}/files/${SLIM_FILE}"
+                else
+                  echo "⚠️ Slim LLVM: daftar rilis tidak terbaca, memakai URL cadangan (BUKAN yang terbaru)"
+                  DEFAULT_URL="${SLIM_BASE}/files/llvm-23.1.8-x86_64.tar.xz"
+                fi
+                echo "ℹ️ Slim LLVM URL: ${DEFAULT_URL}"
+                ;;
               *)
                 echo "❌ Provider Clang '$PROVIDER' tidak dikenal"
                 exit 1
@@ -572,8 +592,14 @@ jobs:
             mkdir -p "$TMP_CLANG"
 
             echo "⬇️ Mengunduh $CREDIT_LABEL dari: $CLANG_URL"
-            aria2c -x 16 -s 16 -k 1M --file-allocation=none --max-tries=3 --retry-wait=2 \
-              -d "$RUNNER_TEMP" -o clang_archive "$CLANG_URL"
+            if ! aria2c -x 16 -s 16 -k 1M --file-allocation=none --max-tries=3 --retry-wait=2 \
+              -d "$RUNNER_TEMP" -o clang_archive "$CLANG_URL"; then
+              echo "⚠️ aria2c gagal, mencoba curl"
+              rm -f "$RUNNER_TEMP/clang_archive"
+              curl -fL --retry 3 --retry-delay 2 -o "$RUNNER_TEMP/clang_archive" "$CLANG_URL" \
+                || curl -fL --retry 3 --retry-delay 2 -o "$RUNNER_TEMP/clang_archive" \
+                     "${CLANG_URL/https:\/\/kernel.org\/pub\//https:\/\/mirrors.kernel.org\/pub\/}"
+            fi
 
             tar -xf "$RUNNER_TEMP/clang_archive" -C "$TMP_CLANG"
 
@@ -1713,8 +1739,6 @@ jobs:
     env:
       IN_NAME: ${{ github.event.inputs.kernelName }}
       IN_KSU_REPO: ${{ github.event.inputs.ksuRepo }}
-      IN_SRC_URL: ${{ env.SRC_URL }}
-      IN_SRC_BRANCH: ${{ env.SRC_BRANCH }}
       IN_SOURCE: ${{ github.event.inputs.kernelSource }}
     steps:
       - name: "📥 Download Image"
@@ -1727,6 +1751,8 @@ jobs:
         run: |
           set -euo pipefail
           BUILD_TIME=$(date +'%Y-%m-%d')
+          IN_SRC_URL="${SRC_URL:-}"
+          IN_SRC_BRANCH="${SRC_BRANCH:-}"
 
           NAME=$(printf '%s' "${IN_NAME:-VING}" | perl -CS -0777 -pe 's/[\s\x{200B}\x{FEFF}]+//g')
           NAME="${NAME#-}"
