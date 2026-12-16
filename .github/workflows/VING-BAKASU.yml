@@ -169,18 +169,10 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y repo rsync aria2 zstd gawk build-essential binutils libssl-dev libelf-dev libncurses-dev libtinfo6 libxml2 libzstd1 zlib1g libncurses6 bc flex bison
 
-      - name: "🧹 Bersihkan disk"
-        run: |
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
-            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift
-          sudo docker image prune -af || true
-          df -h /
-
-      - name: "📐 Setup SWAP 8GB"
+      - name: "📐 Setup SWAP 15GB"
         uses: pierotofy/set-swap-space@master
         with:
-          swap-size-gb: 8
+          swap-size-gb: 15
 
       - name: "📐 Tune Swap"
         run: |
