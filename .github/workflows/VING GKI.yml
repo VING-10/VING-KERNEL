@@ -1,4 +1,4 @@
-name: "Build kernels - FinaSU"
+name: "Build kernels - FinaSU (Google GKI 5.15)"
 
 env:
   OUT_DIR: "out"
@@ -9,15 +9,20 @@ on:
   workflow_dispatch:
     inputs:
       kernelSourceURL:
-        description: "Kernel source URL"
+        description: "Kernel source URL (default: Google Android Common Kernel / GKI)"
         required: true
         type: string
-        default: "https://github.com/saroj-nokia/kernel_xiaomi_sapphire"
+        default: "https://android.googlesource.com/kernel/common"
       kernelBranch:
-        description: "Kernel branch"
+        description: "Kernel branch atau tag (default: android13-5.15-lts; tag contoh: android13-5.15.185_r00)"
         required: false
         type: string
-        default: "lineage-23.2"
+        default: "android13-5.15-lts"
+      requireSublevel:
+        description: "Wajib SUBLEVEL 5.15.x (227 = rilis terakhir upstream, EOL 1 Des 2026). Kosong = tidak dicek"
+        required: false
+        type: string
+        default: "227"
       kernelDevice:
         description: "Device (used for defconfig)"
         required: true
@@ -210,6 +215,60 @@ jobs:
         run: |
           git clone --recursive --branch "${{ github.event.inputs.kernelBranch }}" \
             "${{ github.event.inputs.kernelSourceURL }}" "${{ env.kernelName }}" --depth=1
+
+      - name: "🔖 Cek versi source kernel"
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        env:
+          IN_REQ_SUBLEVEL: ${{ github.event.inputs.requireSublevel }}
+          IN_SRC_URL: ${{ github.event.inputs.kernelSourceURL }}
+          IN_SRC_BRANCH: ${{ github.event.inputs.kernelBranch }}
+        run: |
+          set -uo pipefail
+
+          mk() { awk -v k="$1" '$1==k && $2=="=" {print $3; exit}' Makefile; }
+          V=$(mk VERSION); P=$(mk PATCHLEVEL); S=$(mk SUBLEVEL)
+          for x in "$V" "$P" "$S"; do
+            case "$x" in
+              ''|*[!0-9]*)
+                echo "❌ Gagal membaca VERSION/PATCHLEVEL/SUBLEVEL dari Makefile (terbaca: [$V].[$P].[$S])"
+                exit 1
+                ;;
+            esac
+          done
+
+          SRC_VERSION="$V.$P.$S"
+          COMMIT=$(git rev-parse --short=12 HEAD 2>/dev/null || echo "?")
+          echo "✔ Source kernel: ${IN_SRC_URL} @ ${IN_SRC_BRANCH} -> Linux ${SRC_VERSION} (${COMMIT})"
+          echo "SRC_VERSION=${SRC_VERSION}" >> "$GITHUB_ENV"
+          {
+            echo "### 🐧 Source kernel"
+            echo "- Repo/ref: \`${IN_SRC_URL}@${IN_SRC_BRANCH}\` (\`${COMMIT}\`)"
+            echo "- Versi: **Linux ${SRC_VERSION}**"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$V.$P" != "${KERNEL_VERSION}" ]; then
+            echo "❌ Workflow ini khusus ${KERNEL_VERSION}, source ini ${V}.${P}"
+            exit 1
+          fi
+
+          REQ=$(printf '%s' "${IN_REQ_SUBLEVEL:-}" | tr -d '[:space:]')
+          REQ="${REQ#${V}.${P}.}"
+          if [ -n "$REQ" ]; then
+            case "$REQ" in
+              *[!0-9]*) echo "❌ requireSublevel harus angka, contoh 227"; exit 1 ;;
+            esac
+            if [ "$S" != "$REQ" ]; then
+              echo "❌ Source ini ${V}.${P}.${S}, bukan ${V}.${P}.${REQ}."
+              echo "   Kosongkan requireSublevel untuk tetap memakai versi ini, atau isi kernelBranch dengan tag/branch yang sudah ${V}.${P}.${REQ}."
+              if printf '%s' "$IN_SRC_URL" | grep -qi 'googlesource.com'; then
+                echo "ℹ️ Tag android13-${V}.${P}.* terbaru di source ini:"
+                git ls-remote --tags --refs "$IN_SRC_URL" "android13-${V}.${P}.*" 2>/dev/null \
+                  | awk '{sub("refs/tags/","",$2); print "   " $2}' | sort -V | tail -n8 || true
+              fi
+              exit 1
+            fi
+            echo "✔ SUBLEVEL sesuai: ${V}.${P}.${REQ}"
+          fi
 
       - name: "🔎 Detect defconfig"
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}/arch/arm64/configs
@@ -1201,6 +1260,12 @@ jobs:
           GOT=$(strings out/dist/Image | grep -E 'Linux version 5\.15|clang version' | head -n5 || true)
           echo "$GOT" | grep -qF "$EXPECT" || fail "Image tidak dikompilasi dengan $EXPECT"
 
+          if [ -n "${SRC_VERSION:-}" ]; then
+            strings out/dist/Image | grep -qF "Linux version ${SRC_VERSION}" \
+              && echo "✔ Image bersumber dari kernel ${SRC_VERSION}" \
+              || fail "String 'Linux version ${SRC_VERSION}' tidak ditemukan di Image"
+          fi
+
           CFG=$(find out -type f -name .config -path '*common*' | head -n1)
           echo "ℹ️ .config: ${CFG:-tidak ditemukan}"
           [ -n "$CFG" ] && grep -E '^CONFIG_HZ(_[0-9]+)?=|^CONFIG_CC_OPTIMIZE|^CONFIG_CC_VERSION_TEXT=' "$CFG" || true
@@ -1282,7 +1347,7 @@ jobs:
           mkdir -p pkg
           cp out/dist/Image pkg/Image
           EXPECT=$(prebuilts/clang/host/linux-x86/clang-r450784e/bin/clang --version | grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+')
-          printf 'KSU_HASH=%s\nKSU_TAG=%s\nSUSFS=%s\nCLANG_CREDIT_LABEL="%s"\nCLANG_CREDIT_DETAIL="%s"\nCLANG_EXPECT="%s"\nBBR3=%s\n' "${KSU_HASH:-}" "${KSU_TAG:-}" "${SUSFS_ON:-no}" "${CLANG_CREDIT_LABEL:-}" "${CLANG_CREDIT_DETAIL:-}" "$EXPECT" "${BBR3_ON:-no}" > pkg/info.env
+          printf 'KSU_HASH=%s\nKSU_TAG=%s\nSUSFS=%s\nCLANG_CREDIT_LABEL="%s"\nCLANG_CREDIT_DETAIL="%s"\nCLANG_EXPECT="%s"\nBBR3=%s\nSRC_VERSION=%s\n' "${KSU_HASH:-}" "${KSU_TAG:-}" "${SUSFS_ON:-no}" "${CLANG_CREDIT_LABEL:-}" "${CLANG_CREDIT_DETAIL:-}" "$EXPECT" "${BBR3_ON:-no}" "${SRC_VERSION:-}" > pkg/info.env
 
       - name: "📤 Upload Image"
         uses: actions/upload-artifact@v4
@@ -1298,6 +1363,8 @@ jobs:
     env:
       IN_NAME: ${{ github.event.inputs.kernelName }}
       IN_KSU_REPO: ${{ github.event.inputs.ksuRepo }}
+      IN_SRC_URL: ${{ github.event.inputs.kernelSourceURL }}
+      IN_SRC_BRANCH: ${{ github.event.inputs.kernelBranch }}
     steps:
       - name: "📥 Download Image"
         uses: actions/download-artifact@v4
@@ -1330,6 +1397,7 @@ jobs:
             CLANG_CREDIT_DETAIL=$(grep -h '^CLANG_CREDIT_DETAIL=' parts/*/info.env | head -n1 | cut -d= -f2- | tr -d '"' || true)
           fi
           BBR3=$(grep -h '^BBR3=' parts/*/info.env | head -n1 | cut -d= -f2- || true)
+          SRC_VERSION=$(grep -h '^SRC_VERSION=' parts/*/info.env | head -n1 | cut -d= -f2- || true)
           EXPECT=$(grep -h '^CLANG_EXPECT=' parts/*/info.env | head -n1 | cut -d= -f2- | tr -d '"')
           [ -n "$EXPECT" ] || { echo "❌ CLANG_EXPECT tidak ada di info.env"; exit 1; }
 
@@ -1400,10 +1468,19 @@ jobs:
 
           printf '%s\n' 'ui_print " "' >> AnyKernel3/anykernel.sh
           printf 'ui_print "%s Kernel"\n' "$NAME" >> AnyKernel3/anykernel.sh
+          if printf '%s' "${IN_SRC_URL:-}" | grep -qi 'googlesource.com'; then
+            printf '%s\n' \
+              'ui_print "Credits:"' \
+              'ui_print " - Google (AOSP): Android Common Kernel / GKI source"' \
+              >> AnyKernel3/anykernel.sh
+          else
+            printf '%s\n' \
+              'ui_print "Credits:"' \
+              'ui_print " - Angel (The-Angel-Place-Sapphire): kernel source"' \
+              'ui_print " - saroj-nokia: kernel fork"' \
+              >> AnyKernel3/anykernel.sh
+          fi
           printf '%s\n' \
-            'ui_print "Credits:"' \
-            'ui_print " - Angel (The-Angel-Place-Sapphire): kernel source"' \
-            'ui_print " - saroj-nokia: kernel fork"' \
             'ui_print " - Zepharo / topnotchfreaks: kernel builder"' \
             'ui_print " - osm0sis: AnyKernel3"' \
             'ui_print " - LyraVoid / FinaSU: root"' \
@@ -1412,15 +1489,22 @@ jobs:
             >> AnyKernel3/anykernel.sh
 
           echo "$NAME Kernel - Redmi Note 13 4G (sapphire, sapphiren)" > AnyKernel3/CREDITS.txt
+          if printf '%s' "${IN_SRC_URL:-}" | grep -qi 'googlesource.com'; then
+            printf '\nSource : %s (branch: %s, Linux %s)\n' "$IN_SRC_URL" "${IN_SRC_BRANCH:-}" "${SRC_VERSION:-?}" >> AnyKernel3/CREDITS.txt
+          else
+            printf '\nSource : https://github.com/saroj-nokia/kernel_xiaomi_sapphire\nBased on: https://github.com/The-Angel-Place-Sapphire/kernel_xiaomi_sapphire\n' >> AnyKernel3/CREDITS.txt
+          fi
           cat >> AnyKernel3/CREDITS.txt << 'EOF'
-
-          Source : https://github.com/saroj-nokia/kernel_xiaomi_sapphire
-          Based on: https://github.com/The-Angel-Place-Sapphire/kernel_xiaomi_sapphire
           Packaging: https://github.com/osm0sis/AnyKernel3
           Root: https://github.com/LyraVoid/FinaSU
           Baseband-guard: https://github.com/vc-teahouse/Baseband-guard
           License: GPLv2
           EOF
+
+          if [ "${{ github.event.inputs.useKprofiles }}" = "yes" ]; then
+            printf '%s\n' 'ui_print " - Dakkshesh (beakthoven): Kprofiles"' >> AnyKernel3/anykernel.sh
+            echo "Kprofiles: https://github.com/beakthoven/Kprofiles" >> AnyKernel3/CREDITS.txt
+          fi
 
           if [ "$SUSFS" = "yes" ]; then
             printf '%s\n' 'ui_print " - simonpunk: SUSFS (Inline)"' >> AnyKernel3/anykernel.sh
