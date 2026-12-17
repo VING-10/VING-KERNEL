@@ -185,6 +185,10 @@ on:
           - "no"
           - "yes"
 
+# Token workflow hanya boleh membaca repo
+permissions:
+  contents: read
+
 jobs:
   Build-Kernel:
     name: "🚀 Build ${{ matrix.source }} ${{ matrix.variant }}"
@@ -202,6 +206,12 @@ jobs:
       SRC_BRANCH: ${{ ((github.event.inputs.kernelSource != 'both' || matrix.source == 'google') && github.event.inputs.kernelBranch) || (matrix.source == 'google' && 'android13-5.15-lts') || (matrix.source == 'clo' && 'GKICA') || ((matrix.source == 'saroj' || matrix.source == 'angel') && 'lineage-23.2') || '' }}
 
     steps:
+      - name: "🔒 Validasi input device"
+        env:
+          IN_DEVICE: ${{ github.event.inputs.kernelDevice }}
+        run: |
+          [[ "$IN_DEVICE" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "❌ kernelDevice hanya boleh huruf, angka, _ dan -"; exit 1; }
+
       - name: "🧪 Cek input kernelName"
         env:
           IN_NAME: ${{ github.event.inputs.kernelName }}
@@ -275,7 +285,7 @@ jobs:
           sudo apt-get install -y repo rsync aria2 zstd gawk build-essential binutils libssl-dev libelf-dev libncurses-dev libtinfo6 libxml2 libzstd1 zlib1g libncurses6 bc flex bison jq python3
 
       - name: "📐 Setup SWAP 15GB"
-        uses: pierotofy/set-swap-space@master
+        uses: pierotofy/set-swap-space@49819abfb41bd9b44fb781159c033dba90353a7c # v1.0
         with:
           swap-size-gb: 15
 
@@ -365,9 +375,11 @@ jobs:
           fi
 
       - name: "🔎 Detect defconfig"
+        env:
+          IN_DEVICE: ${{ github.event.inputs.kernelDevice }}
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}/arch/arm64/configs
         run: |
-          DEV="${{ github.event.inputs.kernelDevice }}"
+          DEV="$IN_DEVICE"
           F=$(find . -type f -iname "${DEV}_defconfig" | head -n1)
           [ -z "$F" ] && F=$(find . -type f -iname "*${DEV}*defconfig" | head -n1)
           if [ -z "$F" ]; then
@@ -1940,6 +1952,9 @@ jobs:
             google) SRC_TAG="GKI" ;;
             clo) SRC_TAG="CLO" ;;
             both) SRC_TAG="GKI+CLO" ;;
+            saroj) SRC_TAG="SAROJ" ;;
+            angel) SRC_TAG="ANGEL" ;;
+            custom) SRC_TAG="CUSTOM" ;;
             *) SRC_TAG="" ;;
           esac
           SUFFIX="${SRC_TAG:+_${SRC_TAG}}"
