@@ -2,7 +2,7 @@
 # VING Kernel Builder (Gabungan) - Redmi Note 13 4G (sapphire), GKI 5.15
 #
 #  Pilih SOURCE : google (GKI polos) | clo (GKI + CLO) | both (google + clo,
-#                 dipilih saat flash) | saroj (fork sapphire) | custom
+#                 dipilih saat flash) | saroj (fork sapphire) | angel (Angel sapphire) | custom
 #  Pilih ROOT   : finasu | bakasu | ksunext          (berlaku untuk varian "ksu")
 #  Varian build : both (ksu + noksu, ada menu saat flash) | ksu | noksu
 #
@@ -14,14 +14,13 @@ name: "VING Kernel Builder (FinaSU / BakaSU / KernelSU-Next)"
 env:
   OUT_DIR: "out"
   KERNEL_VERSION: "5.15"
-  ANDROID_VERSION: "13"
   ROOT_TYPE: ${{ github.event.inputs.rootType }}
 
 on:
   workflow_dispatch:
     inputs:
       kernelSource:
-        description: "Sumber: google = GKI polos | clo = GKI+CLO | both = google+clo (pilih saat flash) | saroj | custom"
+        description: "Sumber: google = GKI polos | clo = GKI+CLO | both = google+clo (pilih saat flash) | saroj | angel | custom"
         required: true
         type: choice
         default: "google"
@@ -30,6 +29,7 @@ on:
           - "clo"
           - "both"
           - "saroj"
+          - "angel"
           - "custom"
       kernelSourceURL:
         description: "URL repo kernel (hanya dipakai jika kernelSource = custom)"
@@ -37,12 +37,12 @@ on:
         type: string
         default: ""
       kernelBranch:
-        description: "Branch/tag (kosong = bawaan: google android13-5.15-lts, clo GKICA, saroj lineage-23.2). Pada both hanya berlaku untuk google. Contoh tag Google: android13-5.15.185_r00"
+        description: "Branch/tag (kosong = bawaan: google android13-5.15-lts, clo GKICA, saroj/angel lineage-23.2). Pada both hanya berlaku untuk google. Contoh tag Google: android13-5.15.185_r00"
         required: false
         type: string
         default: ""
       requireSublevel:
-        description: "Wajib SUBLEVEL 5.15.x untuk google/custom (227 = rilis terakhir upstream). Kosong = tidak dicek. Diabaikan untuk clo dan saroj"
+        description: "Wajib SUBLEVEL 5.15.x untuk google/custom (227 = rilis terakhir upstream). Kosong = tidak dicek. Diabaikan untuk clo, saroj, dan angel"
         required: false
         type: string
         default: "227"
@@ -198,8 +198,8 @@ jobs:
       kernelDir: common_${{ github.event.inputs.kernelDevice }}
       kernelName: common
       WORK_DIR: ${{ github.workspace }}
-      SRC_URL: ${{ (matrix.source == 'google' && 'https://android.googlesource.com/kernel/common') || (matrix.source == 'clo' && 'https://github.com/Codename-riho/Kernel_builder') || (matrix.source == 'saroj' && 'https://github.com/saroj-nokia/kernel_xiaomi_sapphire') || github.event.inputs.kernelSourceURL }}
-      SRC_BRANCH: ${{ ((github.event.inputs.kernelSource != 'both' || matrix.source == 'google') && github.event.inputs.kernelBranch) || (matrix.source == 'google' && 'android13-5.15-lts') || (matrix.source == 'clo' && 'GKICA') || (matrix.source == 'saroj' && 'lineage-23.2') || '' }}
+      SRC_URL: ${{ (matrix.source == 'google' && 'https://android.googlesource.com/kernel/common') || (matrix.source == 'clo' && 'https://github.com/Codename-riho/Kernel_builder') || (matrix.source == 'saroj' && 'https://github.com/saroj-nokia/kernel_xiaomi_sapphire') || (matrix.source == 'angel' && 'https://github.com/The-Angel-Place-Sapphire/kernel_xiaomi_sapphire') || github.event.inputs.kernelSourceURL }}
+      SRC_BRANCH: ${{ ((github.event.inputs.kernelSource != 'both' || matrix.source == 'google') && github.event.inputs.kernelBranch) || (matrix.source == 'google' && 'android13-5.15-lts') || (matrix.source == 'clo' && 'GKICA') || ((matrix.source == 'saroj' || matrix.source == 'angel') && 'lineage-23.2') || '' }}
 
     steps:
       - name: "🧪 Cek input kernelName"
@@ -227,8 +227,14 @@ jobs:
             echo "⚠️ kernelName berisi emoji/non-ASCII. Eksperimental: jika build gagal di modules_install, hapus emoji."
           fi
 
-          echo "LOCAL_VER_CLEAN=-$NAME" >> "$GITHUB_ENV"
-          echo "✔ Nama kernel: [$NAME] (localversion: -$NAME)"
+          # Label hanya untuk GKI dan CLO; saroj, angel, dan custom lain tanpa label
+          case "${SRC_URL:-}" in
+            *android.googlesource.com/kernel/common*) LV="-$NAME-GKI" ;;
+            *Codename-riho/Kernel_builder*|*codelinaro.org*) LV="-$NAME-CLO" ;;
+            *) LV="-$NAME" ;;
+          esac
+          echo "LOCAL_VER_CLEAN=$LV" >> "$GITHUB_ENV"
+          echo "✔ Nama kernel: [$NAME] (localversion: $LV)"
 
       - name: "🧭 Validasi pilihan source & root"
         env:
@@ -323,7 +329,7 @@ jobs:
 
           REQ=$(printf '%s' "${IN_REQ_SUBLEVEL:-}" | tr -d '[:space:]')
           REQ="${REQ#${V}.${P}.}"
-          if { [ "${IN_SOURCE:-google}" = "clo" ] || [ "${IN_SOURCE:-google}" = "saroj" ]; } && [ -n "$REQ" ]; then
+          if { [ "${IN_SOURCE:-google}" = "clo" ] || [ "${IN_SOURCE:-google}" = "saroj" ] || [ "${IN_SOURCE:-google}" = "angel" ]; } && [ -n "$REQ" ]; then
             echo "ℹ️ Source ${IN_SOURCE}: requireSublevel (${REQ}) dilewati, versi terbaru di branch dipakai apa adanya (${SRC_VERSION})"
             REQ=""
           fi
@@ -1790,7 +1796,9 @@ jobs:
           esac
           [ -z "${IN_KSU_REPO:-}" ] || ROOT_URL="https://github.com/${IN_KSU_REPO}"
 
-          git clone --depth=1 https://github.com/topnotchfreaks/AnyKernel3 -b master AnyKernel3
+          git init -q AnyKernel3
+          git -C AnyKernel3 fetch -q --depth=1 https://github.com/topnotchfreaks/AnyKernel3 5f8f5be2b1ccd281b0b2d16166130933f3b696cb
+          git -C AnyKernel3 checkout -q FETCH_HEAD
           find AnyKernel3 -type f -size +5M -not -path '*/.git/*' -print -delete
 
           # Salin semua Image; kalau satu saja hilang, zip tidak dibuat
@@ -1850,8 +1858,8 @@ jobs:
           if [ "@ASK_VAR@" = 1 ]; then
             ui_print " "
             ui_print "Pilih varian:"
-            ui_print "  VOL + : non-KSU"
-            ui_print "  VOL - : @ROOT@"
+            ui_print "  VOL + : Without KSU"
+            ui_print "  VOL - : KSU"
             ask_key
             if [ "$KEY" = "up" ]; then VAR=noksu; else VAR=ksu; fi
             ui_print "- Varian: $VAR"
@@ -1873,7 +1881,7 @@ jobs:
             mv "AnyKernel3/Image.$FIRST_SRC.$DEF_VAR" AnyKernel3/Image
             rm -f AnyKernel3/choose_kernel.sh
           else
-            sed -i "s/@SRC@/$FIRST_SRC/; s/@VAR@/$DEF_VAR/; s/@ASK_SRC@/$ASK_SRC/; s/@ASK_VAR@/$ASK_VAR/; s/@ROOT@/${ROOT_LABEL}/g" AnyKernel3/choose_kernel.sh
+            sed -i "s/@SRC@/$FIRST_SRC/; s/@VAR@/$DEF_VAR/; s/@ASK_SRC@/$ASK_SRC/; s/@ASK_VAR@/$ASK_VAR/" AnyKernel3/choose_kernel.sh
             LINE='. $AKHOME/choose_kernel.sh'
           fi
           LINE="$LINE" awk '/^# Kernel selection function/{print ENVIRON["LINE"]; print ""; skip=1} /^# boot install/{skip=0} !skip' "$AK" > ak.tmp
@@ -1900,6 +1908,9 @@ jobs:
               saroj)
                 credit "Angel (The-Angel-Place-Sapphire): kernel source"
                 credit "saroj-nokia: kernel fork"
+                credit "Qualcomm CLO: base kernel" ;;
+              angel)
+                credit "Angel (The-Angel-Place-Sapphire): kernel source"
                 credit "Qualcomm CLO: base kernel" ;;
               *) credit "Custom source authors: see CREDITS.txt" ;;
             esac
@@ -1929,10 +1940,9 @@ jobs:
             google) SRC_TAG="GKI" ;;
             clo) SRC_TAG="CLO" ;;
             both) SRC_TAG="GKI+CLO" ;;
-            saroj) SRC_TAG="Saroj" ;;
-            *) SRC_TAG="Custom" ;;
+            *) SRC_TAG="" ;;
           esac
-          SUFFIX="_${SRC_TAG}"
+          SUFFIX="${SRC_TAG:+_${SRC_TAG}}"
           if [ -n "$KSU_HASH" ]; then
             case "${ROOT_TYPE:-finasu}" in
               finasu) SUFFIX="${SUFFIX}_FinaSU-${KSU_TAG:+${KSU_TAG}-}${KSU_HASH}" ;;
