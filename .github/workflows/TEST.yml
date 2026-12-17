@@ -1744,7 +1744,7 @@ jobs:
           printf 'KSU_HASH=%s\nKSU_TAG=%s\nSUSFS=%s\nCLANG_CREDIT_LABEL="%s"\nCLANG_CREDIT_DETAIL="%s"\nCLANG_EXPECT="%s"\nBBR3=%s\nSRC_VERSION=%s\nSRC_URL=%s\nSRC_BRANCH=%s\n' "${KSU_HASH:-}" "${KSU_TAG:-}" "${SUSFS_ON:-no}" "${CLANG_CREDIT_LABEL:-}" "${CLANG_CREDIT_DETAIL:-}" "$EXPECT" "${BBR3_ON:-no}" "${SRC_VERSION:-}" "${SRC_URL:-}" "${SRC_BRANCH:-}" > pkg/info.env
 
       - name: "📤 Upload Image"
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: kernel-${{ matrix.source }}-${{ matrix.variant }}
           path: ${{ env.WORK_DIR }}/pkg
@@ -1762,7 +1762,7 @@ jobs:
       IN_KPROFILES: ${{ github.event.inputs.useKprofiles }}
     steps:
       - name: "📥 Download Image"
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           pattern: kernel-*
           path: parts
@@ -1960,7 +1960,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: "📤 Upload final package"
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: ${{ env.ZIP_NAME }}
           path: ${{ env.ZIP_PATH }}
