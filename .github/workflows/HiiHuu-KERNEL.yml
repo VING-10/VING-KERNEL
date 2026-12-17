@@ -1899,9 +1899,6 @@ jobs:
           ██░░██░░██░░██░░██░░██░░██████░░██████
 
                      K  E  R  N  E  L
-          --------------------------------------
-              Redmi Note 13 4G  |  sapphire
-                 GKI 5.15  |  Android 13
           ======================================
           EOT
           UBIN=AnyKernel3/META-INF/com/google/android/update-binary
