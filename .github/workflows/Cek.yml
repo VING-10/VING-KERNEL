@@ -1,59 +1,85 @@
-name: "Cek Versi Kernel"
+name: "Bandingkan Versi Kernel (CLO vs Zepharo)"
 
 on:
   workflow_dispatch:
     inputs:
-      repoUrl:
-        description: "URL repo kernel"
+      cloUrl:
+        description: "Repo CLO"
         required: true
         type: string
         default: "https://github.com/Codename-riho/Kernel_builder"
-      branch:
-        description: "Branch/tag (kosong = branch default repo)"
-        required: false
+      cloBranch:
+        description: "Branch CLO"
+        required: true
         type: string
         default: "GKICA"
+      zepUrl:
+        description: "Repo Zepharo (topnotchfreaks)"
+        required: true
+        type: string
+        default: "https://github.com/topnotchfreaks/kernel_msm-5.15"
+      zepBranch:
+        description: "Branch Zepharo"
+        required: true
+        type: string
+        default: "codelinaro"
 
 jobs:
-  check:
+  compare:
     runs-on: ubuntu-24.04
     steps:
-      - name: "Cek versi kernel"
+      - name: "Cek versi kedua source"
         env:
-          IN_URL: ${{ github.event.inputs.repoUrl }}
-          IN_BRANCH: ${{ github.event.inputs.branch }}
+          CLO_URL: ${{ github.event.inputs.cloUrl }}
+          CLO_BR: ${{ github.event.inputs.cloBranch }}
+          ZEP_URL: ${{ github.event.inputs.zepUrl }}
+          ZEP_BR: ${{ github.event.inputs.zepBranch }}
         run: |
           set -uo pipefail
-          BR_ARG=()
-          [ -n "${IN_BRANCH:-}" ] && BR_ARG=(--branch "$IN_BRANCH")
 
-          git clone --depth=1 "${BR_ARG[@]}" "$IN_URL" src || { echo "❌ Gagal clone $IN_URL @ ${IN_BRANCH:-default}"; exit 1; }
-          cd src
+          check() {
+            local NAME="$1" URL="$2" BR="$3" DIR="src_$1"
+            local BR_ARG=()
+            [ -n "$BR" ] && BR_ARG=(--branch "$BR")
 
-          if [ ! -f Makefile ]; then
-            echo "❌ Tidak ada Makefile di root repo/branch ini (bukan source kernel?)"
-            echo "Isi root:"; ls
-            exit 1
-          fi
+            if ! git clone --depth=1 "${BR_ARG[@]}" "$URL" "$DIR" >/dev/null 2>&1; then
+              echo "$NAME|GAGAL clone|-|-|-" >> result.txt
+              echo "❌ $NAME: gagal clone $URL @ ${BR:-default}"
+              return
+            fi
 
-          V=$(sed -n 's/^VERSION = //p' Makefile | head -1)
-          P=$(sed -n 's/^PATCHLEVEL = //p' Makefile | head -1)
-          S=$(sed -n 's/^SUBLEVEL = //p' Makefile | head -1)
-          COMMIT=$(git rev-parse --short HEAD)
-          DATE=$(git log -1 --format=%cd --date=short)
-          BRNOW=$(git rev-parse --abbrev-ref HEAD)
+            if [ ! -f "$DIR/Makefile" ]; then
+              echo "$NAME|Tidak ada Makefile (bukan source kernel)|-|-|-" >> result.txt
+              echo "❌ $NAME: tidak ada Makefile di $URL @ ${BR:-default}"
+              return
+            fi
 
-          echo "Repo   : $IN_URL"
-          echo "Branch : $BRNOW"
-          echo "Linux  : $V.$P.$S"
-          echo "Commit : $COMMIT ($DATE)"
+            local V P S
+            V=$(sed -n 's/^VERSION = //p' "$DIR/Makefile" | head -1)
+            P=$(sed -n 's/^PATCHLEVEL = //p' "$DIR/Makefile" | head -1)
+            S=$(sed -n 's/^SUBLEVEL = //p' "$DIR/Makefile" | head -1)
+            local COMMIT DATE BRNOW
+            COMMIT=$(git -C "$DIR" rev-parse --short HEAD)
+            DATE=$(git -C "$DIR" log -1 --format=%cd --date=short)
+            BRNOW=$(git -C "$DIR" rev-parse --abbrev-ref HEAD)
+
+            echo "$NAME|$V.$P.$S|$BRNOW|$COMMIT|$DATE" >> result.txt
+            echo "✔ $NAME: Linux $V.$P.$S | branch $BRNOW | commit $COMMIT | $DATE"
+          }
+
+          : > result.txt
+          check "CLO" "$CLO_URL" "$CLO_BR"
+          check "Zepharo" "$ZEP_URL" "$ZEP_BR"
 
           {
-            echo "## Versi kernel"
-            echo "| Item | Nilai |"
-            echo "| --- | --- |"
-            echo "| Repo | \`$IN_URL\` |"
-            echo "| Branch | \`$BRNOW\` |"
-            echo "| Linux | **$V.$P.$S** |"
-            echo "| Commit | \`$COMMIT\` ($DATE) |"
+            echo "## Perbandingan versi kernel"
+            echo "| Source | Linux | Branch | Commit | Tanggal commit |"
+            echo "| --- | --- | --- | --- | --- |"
+            while IFS='|' read -r N VER BR C D; do
+              echo "| $N | **$VER** | \`$BR\` | \`$C\` | $D |"
+            done < result.txt
           } >> "$GITHUB_STEP_SUMMARY"
+
+          echo
+          echo "===== RINGKASAN ====="
+          column -t -s '|' result.txt
