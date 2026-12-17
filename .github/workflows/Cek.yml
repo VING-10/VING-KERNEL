@@ -1,0 +1,59 @@
+name: "Cek Versi Kernel"
+
+on:
+  workflow_dispatch:
+    inputs:
+      repoUrl:
+        description: "URL repo kernel"
+        required: true
+        type: string
+        default: "https://github.com/Codename-riho/Kernel_builder"
+      branch:
+        description: "Branch/tag (kosong = branch default repo)"
+        required: false
+        type: string
+        default: "GKICA"
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: "Cek versi kernel"
+        env:
+          IN_URL: ${{ github.event.inputs.repoUrl }}
+          IN_BRANCH: ${{ github.event.inputs.branch }}
+        run: |
+          set -uo pipefail
+          BR_ARG=()
+          [ -n "${IN_BRANCH:-}" ] && BR_ARG=(--branch "$IN_BRANCH")
+
+          git clone --depth=1 "${BR_ARG[@]}" "$IN_URL" src || { echo "❌ Gagal clone $IN_URL @ ${IN_BRANCH:-default}"; exit 1; }
+          cd src
+
+          if [ ! -f Makefile ]; then
+            echo "❌ Tidak ada Makefile di root repo/branch ini (bukan source kernel?)"
+            echo "Isi root:"; ls
+            exit 1
+          fi
+
+          V=$(sed -n 's/^VERSION = //p' Makefile | head -1)
+          P=$(sed -n 's/^PATCHLEVEL = //p' Makefile | head -1)
+          S=$(sed -n 's/^SUBLEVEL = //p' Makefile | head -1)
+          COMMIT=$(git rev-parse --short HEAD)
+          DATE=$(git log -1 --format=%cd --date=short)
+          BRNOW=$(git rev-parse --abbrev-ref HEAD)
+
+          echo "Repo   : $IN_URL"
+          echo "Branch : $BRNOW"
+          echo "Linux  : $V.$P.$S"
+          echo "Commit : $COMMIT ($DATE)"
+
+          {
+            echo "## Versi kernel"
+            echo "| Item | Nilai |"
+            echo "| --- | --- |"
+            echo "| Repo | \`$IN_URL\` |"
+            echo "| Branch | \`$BRNOW\` |"
+            echo "| Linux | **$V.$P.$S** |"
+            echo "| Commit | \`$COMMIT\` ($DATE) |"
+          } >> "$GITHUB_STEP_SUMMARY"
