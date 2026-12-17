@@ -1,32 +1,33 @@
 # =====================================================================
-# VING Kernel - Redmi Note 13 4G (sapphire), 5.15
+# VING Kernel Builder (Gabungan) - Redmi Note 13 4G (sapphire), GKI 5.15
 #
-#  Pilih SOURCE : google (Google GKI android13-5.15-lts) | saroj (fork sapphire) | angel (Angel sapphire) | custom
+#  Pilih SOURCE : google (GKI polos) | clo (GKI + CLO) | both (google + clo,
+#                 dipilih saat flash) | saroj (fork sapphire) | angel (Angel sapphire) | custom
 #  Pilih ROOT   : finasu | bakasu | ksunext          (berlaku untuk varian "ksu")
 #  Varian build : both (ksu + noksu, ada menu saat flash) | ksu | noksu
 #
 #  Disarankan untuk uji pertama: buildKSU = noksu (mengisolasi masalah source),
 #  lalu ksu. Uji boot dengan "fastboot boot" sebelum flash permanen.
 # =====================================================================
-name: "VING Kernel"
+name: "VING Kernel Builder (FinaSU / BakaSU / KernelSU-Next)"
 
 env:
   OUT_DIR: "out"
   KERNEL_VERSION: "5.15"
   ROOT_TYPE: ${{ github.event.inputs.rootType }}
-  SRC_URL: ${{ github.event.inputs.kernelSource == 'saroj' && 'https://github.com/saroj-nokia/kernel_xiaomi_sapphire' || github.event.inputs.kernelSource == 'angel' && 'https://github.com/The-Angel-Place-Sapphire/kernel_xiaomi_sapphire' || (github.event.inputs.kernelSource == 'custom' && github.event.inputs.kernelSourceURL || 'https://android.googlesource.com/kernel/common') }}
-  SRC_BRANCH: ${{ github.event.inputs.kernelBranch || ((github.event.inputs.kernelSource == 'saroj' || github.event.inputs.kernelSource == 'angel') && 'lineage-23.2') || (github.event.inputs.kernelSource == 'google' && 'android13-5.15-lts') || '' }}
 
 on:
   workflow_dispatch:
     inputs:
       kernelSource:
-        description: "Sumber kernel: google = Google GKI android13-5.15-lts | saroj = fork sapphire (saroj-nokia) | angel = The-Angel-Place-Sapphire | custom = isi kernelSourceURL"
+        description: "Sumber: google = GKI polos | clo = GKI+CLO | both = google+clo (pilih saat flash) | saroj | angel | custom"
         required: true
         type: choice
         default: "google"
         options:
           - "google"
+          - "clo"
+          - "both"
           - "saroj"
           - "angel"
           - "custom"
@@ -36,12 +37,12 @@ on:
         type: string
         default: ""
       kernelBranch:
-        description: "Branch/tag (kosong = bawaan pilihan: google android13-5.15-lts, saroj/angel lineage-23.2). Contoh tag Google: android13-5.15.185_r00"
+        description: "Branch/tag (kosong = bawaan: google android13-5.15-lts, clo GKICA, saroj/angel lineage-23.2). Pada both hanya berlaku untuk google. Contoh tag Google: android13-5.15.185_r00"
         required: false
         type: string
         default: ""
       requireSublevel:
-        description: "Wajib SUBLEVEL 5.15.x untuk google/custom (227 = rilis terakhir upstream). Kosong = tidak dicek. Diabaikan untuk saroj/angel"
+        description: "Wajib SUBLEVEL 5.15.x untuk google/custom (227 = rilis terakhir upstream). Kosong = tidak dicek. Diabaikan untuk clo, saroj, dan angel"
         required: false
         type: string
         default: "227"
@@ -186,16 +187,19 @@ on:
 
 jobs:
   Build-Kernel:
-    name: "🚀 Build ${{ matrix.variant }}"
+    name: "🚀 Build ${{ matrix.source }} ${{ matrix.variant }}"
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
+        source: ${{ fromJSON(github.event.inputs.kernelSource == 'both' && '["google","clo"]' || format('["{0}"]', github.event.inputs.kernelSource)) }}
         variant: ${{ fromJSON(github.event.inputs.buildKSU == 'both' && '["noksu","ksu"]' || (github.event.inputs.buildKSU == 'ksu' && '["ksu"]' || '["noksu"]')) }}
     env:
       kernelDir: common_${{ github.event.inputs.kernelDevice }}
       kernelName: common
       WORK_DIR: ${{ github.workspace }}
+      SRC_URL: ${{ (matrix.source == 'google' && 'https://android.googlesource.com/kernel/common') || (matrix.source == 'clo' && 'https://github.com/Codename-riho/Kernel_builder') || (matrix.source == 'saroj' && 'https://github.com/saroj-nokia/kernel_xiaomi_sapphire') || (matrix.source == 'angel' && 'https://github.com/The-Angel-Place-Sapphire/kernel_xiaomi_sapphire') || github.event.inputs.kernelSourceURL }}
+      SRC_BRANCH: ${{ ((github.event.inputs.kernelSource != 'both' || matrix.source == 'google') && github.event.inputs.kernelBranch) || (matrix.source == 'google' && 'android13-5.15-lts') || (matrix.source == 'clo' && 'GKICA') || ((matrix.source == 'saroj' || matrix.source == 'angel') && 'lineage-23.2') || '' }}
 
     steps:
       - name: "🧪 Cek input kernelName"
@@ -223,21 +227,12 @@ jobs:
             echo "⚠️ kernelName berisi emoji/non-ASCII. Eksperimental: jika build gagal di modules_install, hapus emoji."
           fi
 
-          # Penanda sumber di nama kernel (terlihat di uname -r): hanya GKI (Google) dan CLO (codelinaro).
-          # Source lain (saroj, angel, custom) tidak diberi penanda.
+          # Label hanya untuk GKI dan CLO; saroj, angel, dan custom lain tanpa label
           case "${SRC_URL:-}" in
-            *android.googlesource.com/kernel/common*) STAG="GKI" ;;
-            *codelinaro.org*) STAG="CLO" ;;
-            *) STAG="" ;;
+            *android.googlesource.com/kernel/common*) LV="-$NAME-GKI" ;;
+            *Codename-riho/Kernel_builder*|*codelinaro.org*) LV="-$NAME-CLO" ;;
+            *) LV="-$NAME" ;;
           esac
-          if [ -z "$STAG" ]; then
-            LV="-$NAME"
-          else
-            case "$NAME" in
-              *-"$STAG") LV="-$NAME" ;;   # sudah memuat penanda, jangan digandakan
-              *)         LV="-$NAME-$STAG" ;;
-            esac
-          fi
           echo "LOCAL_VER_CLEAN=$LV" >> "$GITHUB_ENV"
           echo "✔ Nama kernel: [$NAME] (localversion: $LV)"
 
@@ -262,7 +257,7 @@ jobs:
             exit 1
           fi
 
-          echo "✔ Source : ${SRC_URL} @ ${SRC_BRANCH:-<default repo>} (pilihan: ${IN_SOURCE})"
+          echo "✔ Source : ${SRC_URL} @ ${SRC_BRANCH:-<default repo>} (pilihan: ${IN_SOURCE}, build: ${{ matrix.source }})"
           echo "✔ Root   : ${ROOT_TYPE} (dipakai pada varian ksu)"
           {
             echo "### ⚙️ Konfigurasi build (${{ matrix.variant }})"
@@ -302,7 +297,7 @@ jobs:
           IN_REQ_SUBLEVEL: ${{ github.event.inputs.requireSublevel }}
           IN_SRC_URL: ${{ env.SRC_URL }}
           IN_SRC_BRANCH: ${{ env.SRC_BRANCH }}
-          IN_SOURCE: ${{ github.event.inputs.kernelSource }}
+          IN_SOURCE: ${{ matrix.source }}
         run: |
           set -uo pipefail
 
@@ -334,8 +329,8 @@ jobs:
 
           REQ=$(printf '%s' "${IN_REQ_SUBLEVEL:-}" | tr -d '[:space:]')
           REQ="${REQ#${V}.${P}.}"
-          if [[ "${IN_SOURCE:-google}" =~ ^(saroj|angel)$ ]] && [ -n "$REQ" ]; then
-            echo "ℹ️ Source ${IN_SOURCE}: requireSublevel (${REQ}) dilewati, versi fork dipakai apa adanya (${SRC_VERSION})"
+          if { [ "${IN_SOURCE:-google}" = "clo" ] || [ "${IN_SOURCE:-google}" = "saroj" ] || [ "${IN_SOURCE:-google}" = "angel" ]; } && [ -n "$REQ" ]; then
+            echo "ℹ️ Source ${IN_SOURCE}: requireSublevel (${REQ}) dilewati, versi terbaru di branch dipakai apa adanya (${SRC_VERSION})"
             REQ=""
           fi
           if [ -n "$REQ" ]; then
@@ -353,6 +348,20 @@ jobs:
               exit 1
             fi
             echo "✔ SUBLEVEL sesuai: ${V}.${P}.${REQ}"
+          fi
+
+      - name: "🩹 Fixup CLO"
+        if: ${{ matrix.source == 'clo' }}
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        run: |
+          set -euo pipefail
+          P="$RUNNER_TEMP/gki-fixup.patch"
+          curl -fsSL --retry 3 -o "$P" https://raw.githubusercontent.com/Codename-riho/Kernel_builder/refs/heads/Builders/.github/Patches/0001-gki-fixup.patch
+          echo "4ad63e51d2745b26224edd8c7be79788cbcb0db8da39202bbaa6183b185f85c5  $P" | sha256sum -c - || { echo "❌ Patch fixup GKICA berubah, cek ulang isinya"; exit 1; }
+          if patch -p1 -R --dry-run -s -f < "$P" >/dev/null 2>&1; then
+            echo "✔ Fixup sudah ada di source"
+          else
+            patch -p1 --forward --batch --no-backup-if-mismatch < "$P"
           fi
 
       - name: "🔎 Detect defconfig"
@@ -1566,6 +1575,7 @@ jobs:
           export BUILD_CONFIG=${{ env.kernelDir }}/${{ env.kernelName }}/build.config.gki.aarch64
           # Workspace runner selalu bersih: lewati 'make mrproper'. Saat mrproper, header UAPI belum ada,
           # sehingga KSU_REQUIRE_PREINIT=1 membuat Kbuild FinaSU langsung berhenti.
+          # (khusus FinaSU) lewati mrproper
           [ "${{ github.event.inputs.rootType }}" = "finasu" ] && export SKIP_MRPROPER=1
 
           : > "$RUNNER_TEMP/build.log"
@@ -1737,12 +1747,12 @@ jobs:
           mkdir -p pkg
           cp out/dist/Image pkg/Image
           EXPECT=$(prebuilts/clang/host/linux-x86/clang-r450784e/bin/clang --version | grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+')
-          printf 'KSU_HASH=%s\nKSU_TAG=%s\nSUSFS=%s\nCLANG_CREDIT_LABEL="%s"\nCLANG_CREDIT_DETAIL="%s"\nCLANG_EXPECT="%s"\nBBR3=%s\nSRC_VERSION=%s\n' "${KSU_HASH:-}" "${KSU_TAG:-}" "${SUSFS_ON:-no}" "${CLANG_CREDIT_LABEL:-}" "${CLANG_CREDIT_DETAIL:-}" "$EXPECT" "${BBR3_ON:-no}" "${SRC_VERSION:-}" > pkg/info.env
+          printf 'KSU_HASH=%s\nKSU_TAG=%s\nSUSFS=%s\nCLANG_CREDIT_LABEL="%s"\nCLANG_CREDIT_DETAIL="%s"\nCLANG_EXPECT="%s"\nBBR3=%s\nSRC_VERSION=%s\nSRC_URL=%s\nSRC_BRANCH=%s\n' "${KSU_HASH:-}" "${KSU_TAG:-}" "${SUSFS_ON:-no}" "${CLANG_CREDIT_LABEL:-}" "${CLANG_CREDIT_DETAIL:-}" "$EXPECT" "${BBR3_ON:-no}" "${SRC_VERSION:-}" "${SRC_URL:-}" "${SRC_BRANCH:-}" > pkg/info.env
 
       - name: "📤 Upload Image"
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
-          name: kernel-${{ matrix.variant }}
+          name: kernel-${{ matrix.source }}-${{ matrix.variant }}
           path: ${{ env.WORK_DIR }}/pkg
           retention-days: 1
 
@@ -1753,9 +1763,12 @@ jobs:
     env:
       IN_NAME: ${{ github.event.inputs.kernelName }}
       IN_KSU_REPO: ${{ github.event.inputs.ksuRepo }}
+      IN_SOURCE: ${{ github.event.inputs.kernelSource }}
+      IN_VARIANT: ${{ github.event.inputs.buildKSU }}
+      IN_KPROFILES: ${{ github.event.inputs.useKprofiles }}
     steps:
       - name: "📥 Download Image"
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           pattern: kernel-*
           path: parts
@@ -1764,154 +1777,178 @@ jobs:
         run: |
           set -euo pipefail
           BUILD_TIME=$(date +'%Y-%m-%d')
-          IN_SRC_URL="${SRC_URL:-}"
-          IN_SRC_BRANCH="${SRC_BRANCH:-}"
 
           NAME=$(printf '%s' "${IN_NAME:-VING}" | perl -CS -0777 -pe 's/[\s\x{200B}\x{FEFF}]+//g')
           NAME="${NAME#-}"
           [ -n "$NAME" ] || NAME="VING"
           ZIP_BASE=$(printf '%s' "$NAME" | LC_ALL=C tr -cd 'A-Za-z0-9._-')
           [ -n "$ZIP_BASE" ] || ZIP_BASE="Kernel"
-          echo "✔ Nama kernel: [$NAME] | nama zip: [$ZIP_BASE]"
 
-          KSU_HASH=""
-          KSU_TAG=""
-          SUSFS="no"
-          CLANG_CREDIT_LABEL=""
-          CLANG_CREDIT_DETAIL=""
-          [ -f parts/kernel-ksu/info.env ] && . parts/kernel-ksu/info.env
-          if [ -z "$CLANG_CREDIT_LABEL" ]; then
-            CLANG_CREDIT_LABEL=$(grep -h '^CLANG_CREDIT_LABEL=' parts/*/info.env | head -n1 | cut -d= -f2- | tr -d '"' || true)
-          fi
-          if [ -z "$CLANG_CREDIT_DETAIL" ]; then
-            CLANG_CREDIT_DETAIL=$(grep -h '^CLANG_CREDIT_DETAIL=' parts/*/info.env | head -n1 | cut -d= -f2- | tr -d '"' || true)
-          fi
-          BBR3=$(grep -h '^BBR3=' parts/*/info.env | head -n1 | cut -d= -f2- || true)
-          SRC_VERSION=$(grep -h '^SRC_VERSION=' parts/*/info.env | head -n1 | cut -d= -f2- || true)
+          if [ "$IN_SOURCE" = "both" ]; then SOURCES="google clo"; else SOURCES="$IN_SOURCE"; fi
+          case "$IN_VARIANT" in both) VARIANTS="noksu ksu" ;; *) VARIANTS="$IN_VARIANT" ;; esac
 
-          # Label root (sesuai pilihan rootType)
+          val() { grep -m1 "^$2=" "$1" | cut -d= -f2- | sed 's/^"//; s/"$//' || true; }
+
           case "${ROOT_TYPE:-finasu}" in
-            bakasu)
-              ROOT_LABEL="BakaSU"
-              ROOT_TAG="BakaSU"
-              ROOT_CREDIT="BakaSU Team: root"
-              ROOT_URL="https://github.com/Baka-SU/BakaSU"
-              ;;
-            ksunext)
-              ROOT_LABEL="KernelSU-Next"
-              ROOT_TAG="KSUNext"
-              ROOT_CREDIT="rifsxd / pershoot (KernelSU-Next): root"
-              ROOT_URL="https://github.com/KernelSU-Next/KernelSU-Next (SUSFS: https://github.com/pershoot/KernelSU-Next)"
-              ;;
-            *)
-              ROOT_LABEL="FinaSU"
-              ROOT_TAG="FinaSU"
-              ROOT_CREDIT="LyraVoid / FinaSU: root"
-              ROOT_URL="https://github.com/LyraVoid/FinaSU"
-              ;;
+            bakasu)  ROOT_LABEL="BakaSU"; ROOT_CREDIT="BakaSU Team: root"; ROOT_URL="https://github.com/Baka-SU/BakaSU" ;;
+            ksunext) ROOT_LABEL="KernelSU-Next"; ROOT_CREDIT="rifsxd / pershoot (KernelSU-Next): root"; ROOT_URL="https://github.com/KernelSU-Next/KernelSU-Next (SUSFS: https://github.com/pershoot/KernelSU-Next)" ;;
+            *)       ROOT_LABEL="FinaSU"; ROOT_CREDIT="LyraVoid / FinaSU: root"; ROOT_URL="https://github.com/LyraVoid/FinaSU" ;;
           esac
-          case "${SRC_URL:-}" in
-            *android.googlesource.com/kernel/common*) SRC_TAG="GKI" ;;
-            *codelinaro.org*) SRC_TAG="CLO" ;;
-            *) SRC_TAG="" ;;
-          esac
-          echo "✔ Root: ${ROOT_LABEL} | Source: ${SRC_TAG:-custom} (${SRC_VERSION:-?})"
-          EXPECT=$(grep -h '^CLANG_EXPECT=' parts/*/info.env | head -n1 | cut -d= -f2- | tr -d '"')
-          [ -n "$EXPECT" ] || { echo "❌ CLANG_EXPECT tidak ada di info.env"; exit 1; }
+          [ -z "${IN_KSU_REPO:-}" ] || ROOT_URL="https://github.com/${IN_KSU_REPO}"
 
           git init -q AnyKernel3
           git -C AnyKernel3 fetch -q --depth=1 https://github.com/topnotchfreaks/AnyKernel3 5f8f5be2b1ccd281b0b2d16166130933f3b696cb
           git -C AnyKernel3 checkout -q FETCH_HEAD
-
           find AnyKernel3 -type f -size +5M -not -path '*/.git/*' -print -delete
 
-          COUNT=0
-          if [ -f parts/kernel-ksu/Image ]; then
-            cp parts/kernel-ksu/Image AnyKernel3/Image.ksu
-            COUNT=$((COUNT+1))
-          fi
-          if [ -f parts/kernel-noksu/Image ]; then
-            cp parts/kernel-noksu/Image AnyKernel3/Image.noksu
-            COUNT=$((COUNT+1))
-          fi
-          [ "$COUNT" -ge 1 ] || { echo "❌ Tidak ada Image sama sekali"; exit 1; }
+          # Salin semua Image; kalau satu saja hilang, zip tidak dibuat
+          KSU_HASH=""; KSU_TAG=""; SUSFS="no"; BBR3="no"
+          for s in $SOURCES; do
+            for v in $VARIANTS; do
+              D="parts/kernel-$s-$v"
+              [ -f "$D/Image" ] && [ -f "$D/info.env" ] || { echo "❌ Hasil build $s/$v tidak ada"; exit 1; }
+              EXPECT=$(val "$D/info.env" CLANG_EXPECT)
+              [ -n "$EXPECT" ] || { echo "❌ CLANG_EXPECT $s/$v kosong"; exit 1; }
+              grep -a -m1 -oE 'Linux version 5\.15[^#]*' "$D/Image" | grep -qF "$EXPECT" \
+                || { echo "❌ Image $s/$v bukan hasil build dengan clang $EXPECT"; exit 1; }
+              cp "$D/Image" "AnyKernel3/Image.$s.$v"
+              if [ "$v" = "ksu" ]; then
+                KSU_HASH=$(val "$D/info.env" KSU_HASH)
+                KSU_TAG=$(val "$D/info.env" KSU_TAG)
+                SUSFS=$(val "$D/info.env" SUSFS)
+              fi
+              [ "$(val "$D/info.env" BBR3)" = "yes" ] && BBR3="yes"
+            done
+          done
+          FIRST_SRC=${SOURCES%% *}
+          FIRST_INFO="parts/kernel-$FIRST_SRC-${VARIANTS%% *}/info.env"
+          CLANG_CREDIT_LABEL=$(val "$FIRST_INFO" CLANG_CREDIT_LABEL)
+          CLANG_CREDIT_DETAIL=$(val "$FIRST_INFO" CLANG_CREDIT_DETAIL)
 
           sed -i "s/^kernel.string=.*/kernel.string=${NAME} Kernel/" AnyKernel3/anykernel.sh
           sed -i '/^device\.name[0-9]*=/d' AnyKernel3/anykernel.sh
           sed -i 's/^do\.devicecheck=.*/do.devicecheck=1\ndevice.name1=sapphire\ndevice.name2=sapphiren/' AnyKernel3/anykernel.sh
 
-          grep -q 'VOL - : KSU' AnyKernel3/anykernel.sh || { echo "❌ Menu AnyKernel3 upstream berubah"; exit 1; }
-          sed -i "s/non-KSU/Without KSU/g" AnyKernel3/anykernel.sh
+          # Menu pilihan saat flash (mengganti menu bawaan AnyKernel3)
+          cat > AnyKernel3/choose_kernel.sh << 'EOS'
+          # Hanya hitung tombol DITEKAN (DOWN), supaya lepas tombol tidak memilih menu berikutnya
+          ask_key() {
+            KEY=""
+            while [ -z "$KEY" ]; do
+              case "$(getevent -qlc 1 2>/dev/null)" in
+                *KEY_VOLUMEUP*DOWN*) KEY=up ;;
+                *KEY_VOLUMEDOWN*DOWN*) KEY=down ;;
+                *) sleep 0.1 ;;
+              esac
+            done
+          }
 
-          printf '%s\n' 'ui_print " "' >> AnyKernel3/anykernel.sh
-          printf 'ui_print "%s Kernel"\n' "$NAME" >> AnyKernel3/anykernel.sh
-          case "${IN_SRC_URL:-}" in
-            *googlesource.com*) SRC_CREDIT="Google (AOSP): Android Common Kernel / GKI source" ;;
-            *saroj-nokia*) SRC_CREDIT="Angel (The-Angel-Place-Sapphire): kernel source, saroj-nokia: fork" ;;
-            *The-Angel-Place-Sapphire*) SRC_CREDIT="Angel (The-Angel-Place-Sapphire): kernel source" ;;
-            *) SRC_CREDIT="Kernel source: ${IN_SRC_URL}" ;;
-          esac
-          printf 'ui_print "%s"\n' "Credits:" " - ${SRC_CREDIT}" >> AnyKernel3/anykernel.sh
-          printf '%s\n' \
-            'ui_print " - Zepharo / topnotchfreaks: kernel builder"' \
-            'ui_print " - osm0sis: AnyKernel3"' \
-            "ui_print \" - ${ROOT_CREDIT}\"" \
-            'ui_print " - showdo / vc-teahouse: Baseband-guard"' \
-            'ui_print " - Google, Linux, Qualcomm CLO: base kernel"' \
-            >> AnyKernel3/anykernel.sh
+          SRC=@SRC@
+          VAR=@VAR@
+          if [ "@ASK_SRC@" = 1 ]; then
+            ui_print " "
+            ui_print "Pilih source kernel:"
+            ui_print "  VOL + : GKI (Google)"
+            ui_print "  VOL - : CLO"
+            ask_key
+            if [ "$KEY" = "up" ]; then SRC=google; else SRC=clo; fi
+            ui_print "- Source: $SRC"
+            sleep 1
+          fi
+          if [ "@ASK_VAR@" = 1 ]; then
+            ui_print " "
+            ui_print "Pilih varian:"
+            ui_print "  VOL + : Without KSU"
+            ui_print "  VOL - : KSU"
+            ask_key
+            if [ "$KEY" = "up" ]; then VAR=noksu; else VAR=ksu; fi
+            ui_print "- Varian: $VAR"
+          fi
+          mv -f "$AKHOME/Image.$SRC.$VAR" "$AKHOME/Image" || abort "Image $SRC/$VAR tidak ditemukan"
+          rm -f "$AKHOME"/Image.*.*
+          EOS
 
+          # Buang blok pemilihan bawaan AnyKernel3; gagal kalau penandanya berubah
+          AK=AnyKernel3/anykernel.sh
+          grep -q '^# Kernel selection function' "$AK" && grep -q '^# boot install' "$AK" \
+            || { echo "❌ Struktur anykernel.sh berubah, menu tidak bisa dipasang"; exit 1; }
+
+          ASK_SRC=0; ASK_VAR=0; DEF_VAR=${VARIANTS%% *}
+          [ "$IN_SOURCE" = "both" ] && ASK_SRC=1
+          [ "$IN_VARIANT" = "both" ] && ASK_VAR=1
+          LINE=""
+          if [ "$ASK_SRC$ASK_VAR" = "00" ]; then
+            mv "AnyKernel3/Image.$FIRST_SRC.$DEF_VAR" AnyKernel3/Image
+            rm -f AnyKernel3/choose_kernel.sh
+          else
+            sed -i "s/@SRC@/$FIRST_SRC/; s/@VAR@/$DEF_VAR/; s/@ASK_SRC@/$ASK_SRC/; s/@ASK_VAR@/$ASK_VAR/" AnyKernel3/choose_kernel.sh
+            LINE='. $AKHOME/choose_kernel.sh'
+          fi
+          LINE="$LINE" awk '/^# Kernel selection function/{print ENVIRON["LINE"]; print ""; skip=1} /^# boot install/{skip=0} !skip' "$AK" > ak.tmp
+          cat ak.tmp > "$AK"; rm -f ak.tmp
+          sh -n "$AK"
+
+          # Kredit: hanya source yang benar-benar ada di zip
+          credit() { printf 'ui_print " - %s"\n' "$1" >> AnyKernel3/anykernel.sh; echo "- $1" >> AnyKernel3/CREDITS.txt; }
           echo "$NAME Kernel - Redmi Note 13 4G (sapphire, sapphiren)" > AnyKernel3/CREDITS.txt
-          printf '\nSource : %s (branch: %s, Linux %s)\n' "$IN_SRC_URL" "${IN_SRC_BRANCH:-default}" "${SRC_VERSION:-?}" >> AnyKernel3/CREDITS.txt
-          case "$IN_SRC_URL" in
-            *saroj-nokia*) echo "Based on: https://github.com/The-Angel-Place-Sapphire/kernel_xiaomi_sapphire" >> AnyKernel3/CREDITS.txt ;;
-          esac
-          cat >> AnyKernel3/CREDITS.txt << 'EOF'
-          Packaging: https://github.com/osm0sis/AnyKernel3
-          Root: @ROOT_URL@
-          Baseband-guard: https://github.com/vc-teahouse/Baseband-guard
-          License: GPLv2
-          EOF
-          sed -i "s|@ROOT_URL@|${ROOT_URL}|" AnyKernel3/CREDITS.txt
-
-          if [ -z "$KSU_HASH" ]; then
-            sed -i '/: root"$/d' AnyKernel3/anykernel.sh
-            sed -i '/^Root: /d' AnyKernel3/CREDITS.txt
-          fi
-
-          if [ "${{ github.event.inputs.useKprofiles }}" = "yes" ]; then
-            printf '%s\n' 'ui_print " - Dakkshesh (beakthoven): Kprofiles"' >> AnyKernel3/anykernel.sh
-            echo "Kprofiles: https://github.com/beakthoven/Kprofiles" >> AnyKernel3/CREDITS.txt
-          fi
-
-          if [ "$SUSFS" = "yes" ]; then
-            printf '%s\n' 'ui_print " - simonpunk: SUSFS (Inline)"' >> AnyKernel3/anykernel.sh
-            echo "SUSFS: https://gitlab.com/simonpunk/susfs4ksu" >> AnyKernel3/CREDITS.txt
-          fi
-
-          if [ -n "$CLANG_CREDIT_LABEL" ]; then
-            printf 'ui_print " - %s: compiler"\n' "$CLANG_CREDIT_LABEL" >> AnyKernel3/anykernel.sh
-            echo "Clang: ${CLANG_CREDIT_DETAIL:-$CLANG_CREDIT_LABEL}" >> AnyKernel3/CREDITS.txt
-          fi
-
-          if [ "$BBR3" = "yes" ]; then
-            printf '%s\n' 'ui_print " - Google / WildKernels: BBRv3"' >> AnyKernel3/anykernel.sh
-            echo "BBRv3: https://github.com/google/bbr (backport: https://github.com/WildKernels/kernel_patches)" >> AnyKernel3/CREDITS.txt
-          fi
-
-          for f in $(find AnyKernel3 -type f -size +5M -not -path '*/.git/*'); do
-            GOT=$(grep -a -m1 -oE 'Linux version 5\.15[^#]*' "$f" || true)
-            echo "ℹ️ ${f#AnyKernel3/}: ${GOT:-tanpa string kernel}"
-            echo "$GOT" | grep -qF "$EXPECT" || { echo "❌ ${f#AnyKernel3/} bukan hasil build dengan $EXPECT"; exit 1; }
+          printf 'ui_print " "\nui_print "%s Kernel"\nui_print "Credits:"\n' "$NAME" >> AnyKernel3/anykernel.sh
+          SRC_LINES=""
+          for s in $SOURCES; do
+            I="parts/kernel-$s-${VARIANTS%% *}/info.env"
+            URL=$(val "$I" SRC_URL); BR=$(val "$I" SRC_BRANCH); VER=$(val "$I" SRC_VERSION)
+            SRC_LINES="${SRC_LINES}Source $s: $URL (branch: ${BR:-default}, Linux ${VER:-?})"$'\n'
+            case "$s" in
+              google) credit "Google (AOSP): Android Common Kernel / GKI source" ;;
+              clo)
+                credit "Codename-riho: GKICA merged source"
+                credit "Qualcomm / CodeLinaro: CLO code"
+                credit "Xiaomi: vendor changes in GKICA"
+                credit "Google (AOSP): GKI base"
+                credit "belowzeroiq: gki fixup patch" ;;
+              saroj)
+                credit "Angel (The-Angel-Place-Sapphire): kernel source"
+                credit "saroj-nokia: kernel fork"
+                credit "Qualcomm CLO: base kernel" ;;
+              angel)
+                credit "Angel (The-Angel-Place-Sapphire): kernel source"
+                credit "Qualcomm CLO: base kernel" ;;
+              *) credit "Custom source authors: see CREDITS.txt" ;;
+            esac
           done
+          credit "Linux kernel developers"
+          credit "Zepharo / topnotchfreaks: kernel builder"
+          credit "osm0sis: AnyKernel3"
+          credit "showdo / vc-teahouse: Baseband-guard"
+          if [ -n "$KSU_HASH" ]; then credit "$ROOT_CREDIT"; echo "Root: $ROOT_URL" >> AnyKernel3/CREDITS.txt; fi
+          [ "$SUSFS" = "yes" ] && credit "simonpunk: SUSFS"
+          [ "$BBR3" = "yes" ] && credit "Google / WildKernels: BBRv3"
+          [ "$IN_KPROFILES" = "yes" ] && credit "Dakkshesh (beakthoven): Kprofiles"
+          [ -n "$CLANG_CREDIT_LABEL" ] && credit "$CLANG_CREDIT_LABEL: compiler"
+          {
+            echo
+            printf '%s' "$SRC_LINES"
+            echo "Clang: ${CLANG_CREDIT_DETAIL:-$CLANG_CREDIT_LABEL}"
+            echo "Packaging: https://github.com/osm0sis/AnyKernel3"
+            echo "Baseband-guard: https://github.com/vc-teahouse/Baseband-guard"
+            [ "$SUSFS" = "yes" ] && echo "SUSFS: https://gitlab.com/simonpunk/susfs4ksu"
+            [ "$BBR3" = "yes" ] && echo "BBRv3: https://github.com/google/bbr (backport: https://github.com/WildKernels/kernel_patches)"
+            [ "$IN_KPROFILES" = "yes" ] && echo "Kprofiles: https://github.com/beakthoven/Kprofiles"
+            echo "License: GPLv2"
+          } >> AnyKernel3/CREDITS.txt
 
-          SUFFIX=""
-          [ -n "${SRC_TAG:-}" ] && SUFFIX="_${SRC_TAG}"
+          case "$IN_SOURCE" in
+            google) SRC_TAG="GKI" ;;
+            clo) SRC_TAG="CLO" ;;
+            both) SRC_TAG="GKI+CLO" ;;
+            *) SRC_TAG="" ;;
+          esac
+          SUFFIX="${SRC_TAG:+_${SRC_TAG}}"
           if [ -n "$KSU_HASH" ]; then
-            if [ "${ROOT_TYPE:-finasu}" = "finasu" ]; then
-              SUFFIX="${SUFFIX}_${ROOT_TAG}-${KSU_TAG:+${KSU_TAG}-}${KSU_HASH}"
-            else
-              SUFFIX="${SUFFIX}_${ROOT_TAG}-${KSU_HASH}"
-            fi
+            case "${ROOT_TYPE:-finasu}" in
+              finasu) SUFFIX="${SUFFIX}_FinaSU-${KSU_TAG:+${KSU_TAG}-}${KSU_HASH}" ;;
+              bakasu) SUFFIX="${SUFFIX}_BakaSU-${KSU_HASH}" ;;
+              *)      SUFFIX="${SUFFIX}_KSUNext-${KSU_HASH}" ;;
+            esac
           fi
           [ "$SUSFS" = "yes" ] && SUFFIX="${SUFFIX}_SUSFS"
           [ "$BBR3" = "yes" ] && SUFFIX="${SUFFIX}_BBRv3"
@@ -1924,21 +1961,16 @@ jobs:
 
           {
             echo "### 📦 ${ZIP_NAME}"
-            echo "- Source: ${SRC_TAG:-custom} (Linux ${SRC_VERSION:-?}) - \`${IN_SRC_URL}@${IN_SRC_BRANCH:-default}\`"
+            printf '%s' "$SRC_LINES" | sed 's/^/- /'
+            if [ -n "$KSU_HASH" ]; then
+              echo "- Root: ${ROOT_LABEL} ${KSU_TAG} (${KSU_HASH})"
+              [ "${ROOT_TYPE:-finasu}" = "finasu" ] && echo "- Manager: https://github.com/${IN_KSU_REPO:-LyraVoid/FinaSU}/releases"
+            fi
+            true
           } >> "$GITHUB_STEP_SUMMARY"
-          if [ -n "$KSU_HASH" ]; then
-            TAGTXT=""
-            [ -n "${KSU_TAG:-}" ] && TAGTXT="\`${KSU_TAG}\` "
-            {
-              echo "- Root: ${ROOT_LABEL} ${TAGTXT}(\`${KSU_HASH}\`)"
-              if [ "${ROOT_TYPE:-finasu}" = "finasu" ]; then
-                echo "- Pasang manager FinaSU dari rilis yang sama: https://github.com/${IN_KSU_REPO:-LyraVoid/FinaSU}/releases"
-              fi
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
 
       - name: "📤 Upload final package"
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: ${{ env.ZIP_NAME }}
           path: ${{ env.ZIP_PATH }}
