@@ -81,7 +81,7 @@ on:
         description: "Pilih root untuk varian ksu: finasu | bakasu | ksunext (KernelSU-Next)"
         required: true
         type: choice
-        default: "finasu"
+        default: "bakasu"
         options:
           - "finasu"
           - "bakasu"
@@ -1786,6 +1786,13 @@ jobs:
 
           if [ "$IN_SOURCE" = "both" ]; then SOURCES="google clo"; else SOURCES="$IN_SOURCE"; fi
           case "$IN_VARIANT" in both) VARIANTS="noksu ksu" ;; *) VARIANTS="$IN_VARIANT" ;; esac
+
+          # download-artifact: jika hanya 1 artifact yang cocok, isinya langsung ke parts/ (tanpa subfolder)
+          if [ -f parts/Image ]; then
+            D="parts/kernel-$SOURCES-$VARIANTS"
+            mkdir -p "$D"
+            mv parts/Image parts/info.env "$D/"
+          fi
 
           val() { grep -m1 "^$2=" "$1" | cut -d= -f2- | sed 's/^"//; s/"$//' || true; }
 
