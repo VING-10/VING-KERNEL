@@ -176,6 +176,15 @@ on:
         options:
           - "yes"
           - "no"
+      useWestwood:
+        description: "TCP Westwood+: no | tersedia (bisa dipilih di HP) | default (menggantikan default BBRv3)"
+        required: false
+        type: choice
+        default: "tersedia"
+        options:
+          - "no"
+          - "tersedia"
+          - "default"
       useKprofiles:
         description: "Tambah Kprofiles (kerangka profil, tanpa auto)"
         required: false
@@ -1314,6 +1323,36 @@ jobs:
           echo "✔ BBRv3 terpasang, default congestion control: bbr3"
           echo "BBR3_ON=yes" >> $GITHUB_ENV
 
+      - name: "🌬️ Apply TCP Westwood"
+        if: ${{ github.event.inputs.useWestwood != 'no' }}
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        run: |
+          set -euo pipefail
+          CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
+          set_y() {
+            sed -i -E "/^(# )?$1[= ]/d" "$CONFIG_FILE"
+            echo "$1=y" >> "$CONFIG_FILE"
+          }
+          set_y CONFIG_TCP_CONG_ADVANCED
+          set_y CONFIG_TCP_CONG_CUBIC
+          set_y CONFIG_TCP_CONG_WESTWOOD
+
+          # Tanpa BBRv3, cegah ADVANCED menambah modul lain yang tidak diminta
+          if [ "${{ github.event.inputs.useBbrv3 }}" != "yes" ]; then
+            for k in BIC HTCP; do
+              grep -q "^CONFIG_TCP_CONG_$k=" "$CONFIG_FILE" || echo "# CONFIG_TCP_CONG_$k is not set" >> "$CONFIG_FILE"
+            done
+          fi
+
+          if [ "${{ github.event.inputs.useWestwood }}" = "default" ]; then
+            sed -i -E '/^(# )?CONFIG_DEFAULT_(BIC|CUBIC|HTCP|HYBLA|VEGAS|VENO|WESTWOOD|DCTCP|CDG|BBR|BBR3|RENO|TCP_CONG)[= ]/d' "$CONFIG_FILE"
+            echo 'CONFIG_DEFAULT_WESTWOOD=y' >> "$CONFIG_FILE"
+            echo 'CONFIG_DEFAULT_TCP_CONG="westwood"' >> "$CONFIG_FILE"
+            echo "✔ TCP Westwood jadi default"
+          else
+            echo "✔ TCP Westwood tersedia (default tidak diubah)"
+          fi
+
       - name: "🎚️ Add Kprofiles"
         if: ${{ github.event.inputs.useKprofiles == 'yes' }}
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
@@ -1660,11 +1699,22 @@ jobs:
           if [ "${{ github.event.inputs.useBbrv3 }}" = "yes" ]; then
             if [ -n "$CFG" ]; then
               grep -q '^CONFIG_TCP_CONG_BBR3=y' "$CFG" || fail "CONFIG_TCP_CONG_BBR3 tidak aktif di .config"
-              grep -q '^CONFIG_DEFAULT_TCP_CONG="bbr3"' "$CFG" || fail "Default TCP congestion control bukan bbr3"
+              if [ "${{ github.event.inputs.useWestwood }}" != "default" ]; then
+                grep -q '^CONFIG_DEFAULT_TCP_CONG="bbr3"' "$CFG" || fail "Default TCP congestion control bukan bbr3"
+              fi
             fi
             strings out/dist/Image | grep -qx 'bbr3' \
               && echo "✔ BBRv3 terdeteksi di Image" \
               || fail "String bbr3 tidak ditemukan di Image"
+          fi
+
+          WW="${{ github.event.inputs.useWestwood }}"
+          if [ "$WW" != "no" ] && [ -n "$CFG" ]; then
+            grep -q '^CONFIG_TCP_CONG_WESTWOOD=y' "$CFG" || fail "CONFIG_TCP_CONG_WESTWOOD tidak aktif di .config"
+            if [ "$WW" = "default" ]; then
+              grep -q '^CONFIG_DEFAULT_TCP_CONG="westwood"' "$CFG" || fail "Default TCP congestion control bukan westwood"
+            fi
+            echo "✔ TCP Westwood aktif"
           fi
 
           if [ "${{ matrix.variant }}" = "ksu" ]; then
@@ -1766,6 +1816,7 @@ jobs:
       IN_SOURCE: ${{ github.event.inputs.kernelSource }}
       IN_VARIANT: ${{ github.event.inputs.buildKSU }}
       IN_KPROFILES: ${{ github.event.inputs.useKprofiles }}
+      IN_WESTWOOD: ${{ github.event.inputs.useWestwood }}
     steps:
       - name: "📥 Download Image"
         uses: actions/download-artifact@v7
@@ -1930,6 +1981,7 @@ jobs:
           [ "$SUSFS" = "yes" ] && credit "simonpunk: SUSFS"
           [ "$BBR3" = "yes" ] && credit "Google / WildKernels: BBRv3"
           [ "$IN_KPROFILES" = "yes" ] && credit "Dakkshesh (beakthoven): Kprofiles"
+          [ "$IN_WESTWOOD" != "no" ] && credit "Saverio Mascolo dkk: TCP Westwood+"
           [ -n "$CLANG_CREDIT_LABEL" ] && credit "$CLANG_CREDIT_LABEL: compiler"
           {
             echo
