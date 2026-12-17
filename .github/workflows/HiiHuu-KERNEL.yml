@@ -1884,18 +1884,14 @@ jobs:
             sed -i "s/@SRC@/$FIRST_SRC/; s/@VAR@/$DEF_VAR/; s/@ASK_SRC@/$ASK_SRC/; s/@ASK_VAR@/$ASK_VAR/" AnyKernel3/choose_kernel.sh
             LINE='. $AKHOME/choose_kernel.sh'
           fi
+          LINE='. $AKHOME/install_header.sh'$'\n'"$LINE"
           LINE="$LINE" awk '/^# Kernel selection function/{print ENVIRON["LINE"]; print ""; skip=1} /^# boot install/{skip=0} !skip' "$AK" > ak.tmp
           cat ak.tmp > "$AK"; rm -f ak.tmp
 
+          FIRST_VER=$(val "$FIRST_INFO" SRC_VERSION)
+
           # Header instalasi saat proses flash berjalan di recovery / root manager
           cat > AnyKernel3/install_header.sh << EOF
-          ui_print " "
-          ui_print "██  ██          ██  ██                "
-          ui_print "██  ██  ██  ██  ██  ██                "
-          ui_print "██████          ██████                "
-          ui_print "██  ██  ██  ██  ██  ██  ██  ██  ██  ██"
-          ui_print "██  ██  ██  ██  ██  ██  ██  ██  ██  ██"
-          ui_print "██  ██  ██  ██  ██  ██  ██████  ██████"
           ui_print " "
           ui_print "=== ${NAME} Kernel Installer ==="
           ui_print "Device  : Redmi Note 13 4G (sapphire)"
@@ -1905,7 +1901,20 @@ jobs:
           ui_print "========================================"
           EOF
 
-          sed -i '/^ui_print_cuttlefish/a . $AKHOME/install_header.sh' "$AK"
+          # Banner ASCII murni (tanpa backslash), dicetak update-binary di atas kernel.string
+          cat > AnyKernel3/banner << 'EOT'
+          #   #  #  #  #   #
+          #   #        #   #
+          #####  #  #  #####  #  #  #  #
+          #   #  #  #  #   #  #  #  #  #
+          #   #  #  #  #   #   ###   ###
+          EOT
+          UBIN=AnyKernel3/META-INF/com/google/android/update-binary
+          grep -q 'ui_printfile banner' "$UBIN" || { echo "❌ update-binary tidak mendukung file banner"; exit 1; }
+          grep -q '#' AnyKernel3/banner || { echo "❌ File banner kosong"; exit 1; }
+          echo "✔ Banner ASCII dipasang:"; cat AnyKernel3/banner
+
+          grep -q 'install_header.sh' "$AK" || { echo "❌ Banner gagal dipasang di anykernel.sh"; exit 1; }
           sh -n "$AK"
 
           # Kredit: hanya source yang benar-benar ada di zip
