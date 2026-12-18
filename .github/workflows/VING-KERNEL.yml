@@ -1887,6 +1887,10 @@ jobs:
           sed -i '/^device\.name[0-9]*=/d' AnyKernel3/anykernel.sh
           sed -i 's/^do\.devicecheck=.*/do.devicecheck=1\ndevice.name1=sapphire\ndevice.name2=sapphiren/' AnyKernel3/anykernel.sh
 
+          # Hanya izinkan flash di Android 16-17
+          sed -i 's/^supported\.versions=.*/supported.versions=16 - 17/' AnyKernel3/anykernel.sh
+          grep -qx 'supported.versions=16 - 17' AnyKernel3/anykernel.sh || { echo "❌ supported.versions tidak ditemukan"; exit 1; }
+
           # Menu pilihan saat flash (mengganti menu bawaan AnyKernel3)
           cat > AnyKernel3/choose_kernel.sh << 'EOS'
           # Hanya hitung tombol DITEKAN (DOWN), supaya lepas tombol tidak memilih menu berikutnya
