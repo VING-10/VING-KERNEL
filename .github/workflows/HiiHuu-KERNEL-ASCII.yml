@@ -1906,6 +1906,10 @@ jobs:
           grep -q '█' AnyKernel3/banner || { echo "❌ File banner kosong"; exit 1; }
           echo "✔ Banner ASCII dipasang:"; cat AnyKernel3/banner
 
+          # Hanya izinkan flash di Android 16-17
+          sed -i 's/^supported\.versions=.*/supported.versions=16 - 17/' AnyKernel3/anykernel.sh
+          grep -qx 'supported.versions=16 - 17' AnyKernel3/anykernel.sh || { echo "❌ supported.versions tidak ditemukan"; exit 1; }
+
           # Menu pilihan saat flash (mengganti menu bawaan AnyKernel3)
           cat > AnyKernel3/choose_kernel.sh << 'EOS'
           # Hanya hitung tombol DITEKAN (DOWN), supaya lepas tombol tidak memilih menu berikutnya
