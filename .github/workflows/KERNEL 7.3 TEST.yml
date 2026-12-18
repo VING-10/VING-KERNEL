@@ -1,0 +1,713 @@
+# =====================================================================
+# HiiHuu FirstKernel 7.3 Builder - Redmi Note 13 4G (sapphire/sapphiren)
+#
+#  Source : Angelpro09xd/FirstKernel-4-Sapphire (branch FirstKernel-7.3)
+#           Linux 7.3 (ACK android18-7.3). BUKAN GKI 5.15, jadi workflow
+#           ini terpisah dari HiiHuu-KERNEL-ASCII.yml.
+#  Build  : memanggil ci/build.sh milik repo (kernel + modul vendor +
+#           zip AnyKernel3), lalu zip-nya diberi nama dan kredit sendiri.
+#  Root   : bakasu (BakaSU + SUSFS opsional, diintegrasi workflow ini)
+#           sukisu (diintegrasi oleh ci/build.sh milik repo)
+#           noksu  (tanpa root)
+#           both   (dua job: noksu + bakasu)
+#  Clang  : aosp | greenforce | neutron | zyc | weebx | slimllvm | URL sendiri
+#
+#  CATATAN PENTING (belum pernah dijalankan):
+#   - ci/build.sh belum dibaca langsung; dipanggil sesuai README repo
+#     (VARIANT=sukisu / VARIANT=noksu).
+#   - BakaSU dan patch SUSFS untuk Linux 7.3 BELUM terbukti kompatibel.
+#     Kalau patch gagal, workflow berhenti dengan pesan jelas, tidak
+#     membuat zip tanpa root diam-diam.
+#   - Uji pertama disarankan: variant = noksu, lalu bakasu.
+# =====================================================================
+name: "HiiHuu FirstKernel 7.3 Builder (sapphire)"
+
+on:
+  workflow_dispatch:
+    inputs:
+      repoUrl:
+        description: "Repo source FirstKernel"
+        required: true
+        type: string
+        default: "https://github.com/Angelpro09xd/FirstKernel-4-Sapphire"
+      repoBranch:
+        description: "Branch source (README: FirstKernel-7.3)"
+        required: true
+        type: string
+        default: "FirstKernel-7.3"
+      variant:
+        description: "Varian: bakasu | noksu | sukisu (dari repo) | both (= noksu + bakasu)"
+        required: true
+        type: choice
+        default: "bakasu"
+        options:
+          - "bakasu"
+          - "noksu"
+          - "sukisu"
+          - "both"
+      kernelName:
+        description: "Nama kernel (dipakai di nama zip dan installer)"
+        required: true
+        type: string
+        default: "HiiHuu"
+      ksuRepo:
+        description: "Repo BakaSU (kosong = Baka-SU/BakaSU)"
+        required: false
+        type: string
+        default: ""
+      ksuRef:
+        description: "Branch/tag/commit BakaSU (kosong = main)"
+        required: false
+        type: string
+        default: ""
+      useSusfs:
+        description: "SUSFS di varian bakasu (yes = patch SUSFS inline hook, no = hook tracepoint/kprobes)"
+        required: true
+        type: choice
+        default: "yes"
+        options:
+          - "yes"
+          - "no"
+      susfsBranch:
+        description: "Branch susfs4ksu (kosong = coba otomatis gki-android18-7.3, gki-android17-6.18, gki-android16-6.12)"
+        required: false
+        type: string
+        default: ""
+      clangProvider:
+        description: "Sumber Clang (README repo memakai AOSP clang-r584948c)"
+        required: true
+        type: choice
+        default: "aosp"
+        options:
+          - "aosp"
+          - "greenforce"
+          - "neutron"
+          - "zyc"
+          - "weebx"
+          - "slimllvm"
+      aospClangBranch:
+        description: "Branch prioritas Google AOSP Clang (jika clangProvider = aosp)"
+        required: false
+        type: string
+        default: "main"
+      aospClangRev:
+        description: "Revisi AOSP Clang (kosong = otomatis tertinggi; README repo: clang-r584948c)"
+        required: false
+        type: string
+        default: "clang-r584948c"
+      customClangUrl:
+        description: "Direct URL arsip Clang (.tar.gz / .tar.zst / .tar.xz) - opsional, menimpa preset provider"
+        required: false
+        type: string
+        default: ""
+      buildToolsRepo:
+        description: "Repo kernel-build-tools (berisi linux_musl-x86/bin)"
+        required: false
+        type: string
+        default: "https://android.googlesource.com/kernel/prebuilts/build-tools"
+      buildToolsRef:
+        description: "Branch/tag kernel-build-tools (kosong = branch bawaan repo)"
+        required: false
+        type: string
+        default: ""
+      repackZip:
+        description: "Ganti nama zip + kernel.string + CREDITS.txt (no = zip asli dari repo)"
+        required: true
+        type: choice
+        default: "yes"
+        options:
+          - "yes"
+          - "no"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: "Build ${{ matrix.variant }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(github.event.inputs.variant == 'both' && '["noksu","bakasu"]' || format('["{0}"]', github.event.inputs.variant)) }}
+    env:
+      VARIANT: ${{ matrix.variant }}
+      IN_NAME: ${{ github.event.inputs.kernelName }}
+      IN_REPO: ${{ github.event.inputs.repoUrl }}
+      IN_BRANCH: ${{ github.event.inputs.repoBranch }}
+      IN_KSU_REPO: ${{ github.event.inputs.ksuRepo }}
+      IN_KSU_REF: ${{ github.event.inputs.ksuRef }}
+      IN_SUSFS: ${{ github.event.inputs.useSusfs }}
+      IN_SUSFS_BRANCH: ${{ github.event.inputs.susfsBranch }}
+      IN_TOOLS_REPO: ${{ github.event.inputs.buildToolsRepo }}
+      IN_TOOLS_REF: ${{ github.event.inputs.buildToolsRef }}
+      IN_REPACK: ${{ github.event.inputs.repackZip }}
+
+    steps:
+      - name: "🧹 Kosongkan ruang disk"
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo docker image prune --all --force >/dev/null 2>&1 || true
+          df -h /
+
+      - name: "📦 Install dependensi"
+        run: |
+          sudo apt-get update
+          # dwarves (pahole) sengaja TIDAK dipasang: pahole 1.25 distro gagal
+          # di langkah BTF; build memakai pahole dari kernel-build-tools.
+          sudo apt-get install -y --no-install-recommends \
+            git curl ca-certificates zip unzip xz-utils zstd lz4 bc bison flex \
+            make gcc g++ libssl-dev libelf-dev cpio rsync python3 python3-pip \
+            device-tree-compiler libncurses-dev pkg-config ccache aria2 perl patch
+
+      - name: "📥 Clone source FirstKernel"
+        run: |
+          set -e
+          # Riwayat git kernel sangat besar: ambil snapshot terbaru saja.
+          git clone --depth=1 --single-branch --branch "$IN_BRANCH" "$IN_REPO" src
+          cd src
+          echo "Commit: $(git rev-parse --short HEAD)"
+          [ -f ci/build.sh ] || { echo "❌ ci/build.sh tidak ada di branch $IN_BRANCH. Isi root:"; ls -la; exit 1; }
+          [ -f kernel/Makefile ] || { echo "❌ kernel/Makefile tidak ada (struktur repo berubah). Isi root:"; ls -la; exit 1; }
+          DEFCONFIG=$(find kernel/arch/arm64/configs -name 'sapphire_defconfig' | head -n1 || true)
+          [ -n "$DEFCONFIG" ] || { echo "❌ sapphire_defconfig tidak ditemukan"; exit 1; }
+          echo "✔ defconfig: $DEFCONFIG"
+          echo "SRC_COMMIT=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+          echo "KDIR=$(pwd)/kernel" >> "$GITHUB_ENV"
+          echo "DEFCONFIG_PATH=$(pwd)/$DEFCONFIG" >> "$GITHUB_ENV"
+          df -h /
+
+      - name: "⚡ Setup Clang (${{ github.event.inputs.clangProvider }})"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          IN_PROVIDER: ${{ github.event.inputs.clangProvider }}
+          IN_AOSP_BRANCH: ${{ github.event.inputs.aospClangBranch }}
+          IN_AOSP_REV: ${{ github.event.inputs.aospClangRev }}
+          IN_CUSTOM_URL: ${{ github.event.inputs.customClangUrl }}
+        run: |
+          set -euo pipefail
+
+          PROVIDER="${IN_PROVIDER:-aosp}"
+          CLANG_DIR="$HOME/toolchains/clang-active"
+          rm -rf "$CLANG_DIR"
+          mkdir -p "$CLANG_DIR"
+
+          if [ "$PROVIDER" = "aosp" ] && [ -z "${IN_CUSTOM_URL:-}" ]; then
+            AOSP_REPO="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86"
+            TARGET_REV="${IN_AOSP_REV:-}"
+            TMP_CLANG="$RUNNER_TEMP/aosp_clang"
+
+            BRANCH_LIST="${IN_AOSP_BRANCH:-main} main main-kernel android16-qpr2-release android16-release android16-6.12 android15-release android15-6.6"
+            SEEN=" "
+            SELECTED_BRANCH=""
+            SELECTED_REV=""
+            FALLBACK_BRANCH=""
+            FALLBACK_REV=""
+            FALLBACK_NUM=0
+
+            echo "🔍 Memeriksa revisi Google AOSP Clang (target: ${TARGET_REV:-tertinggi})..."
+            for BR in $BRANCH_LIST; do
+              case "$SEEN" in *" $BR "*) continue ;; esac
+              SEEN="$SEEN$BR "
+
+              git ls-remote --exit-code --heads "$AOSP_REPO" "refs/heads/$BR" >/dev/null 2>&1 || { echo "ℹ️ $BR: branch tidak ada"; continue; }
+              rm -rf "$TMP_CLANG"
+              git clone --depth=1 --filter=blob:none --no-checkout --branch "$BR" "$AOSP_REPO" "$TMP_CLANG" >/dev/null 2>&1 || { echo "ℹ️ $BR: gagal clone"; continue; }
+
+              REVS=$(git -C "$TMP_CLANG" ls-tree -d --name-only HEAD 2>/dev/null | grep -E '^clang-r[0-9]+' | sort -V || true)
+              [ -n "$REVS" ] || { echo "ℹ️ $BR: tidak ada clang-r*"; continue; }
+              echo "ℹ️ $BR: $(echo "$REVS" | tr '\n' ' ')"
+
+              if [ -n "$TARGET_REV" ] && echo "$REVS" | grep -qx "$TARGET_REV"; then
+                SELECTED_BRANCH="$BR"
+                SELECTED_REV="$TARGET_REV"
+                break
+              fi
+
+              TOP_REV=$(echo "$REVS" | tail -n1)
+              TOP_NUM=$(echo "$TOP_REV" | grep -oE '[0-9]+' | head -n1)
+              if [ "${TOP_NUM:-0}" -gt "$FALLBACK_NUM" ]; then
+                FALLBACK_NUM="$TOP_NUM"
+                FALLBACK_REV="$TOP_REV"
+                FALLBACK_BRANCH="$BR"
+              fi
+            done
+
+            if [ -z "$SELECTED_REV" ]; then
+              [ -n "$TARGET_REV" ] && echo "⚠️ Revisi '$TARGET_REV' tidak ditemukan di branch mana pun, memakai revisi tertinggi: $FALLBACK_REV ($FALLBACK_BRANCH)"
+              SELECTED_BRANCH="$FALLBACK_BRANCH"
+              SELECTED_REV="$FALLBACK_REV"
+            fi
+
+            [ -n "$SELECTED_REV" ] || { echo "❌ Tidak ada revisi clang-r* yang ditemukan"; exit 1; }
+
+            rm -rf "$TMP_CLANG"
+            git clone --depth=1 --filter=blob:none --no-checkout --branch "$SELECTED_BRANCH" "$AOSP_REPO" "$TMP_CLANG"
+
+            echo "⬇️ Mengunduh Google AOSP Clang $SELECTED_REV (branch: $SELECTED_BRANCH)..."
+            git -C "$TMP_CLANG" sparse-checkout init --cone
+            git -C "$TMP_CLANG" sparse-checkout set "$SELECTED_REV"
+            git -C "$TMP_CLANG" checkout
+
+            TARGET_DIR="$TMP_CLANG/$SELECTED_REV"
+            [ -e "$TARGET_DIR/bin/clang" ] || { echo "❌ Binary clang tidak ditemukan di $TARGET_DIR"; exit 1; }
+
+            cp -a "$TARGET_DIR"/. "$CLANG_DIR"/
+            rm -rf "$TMP_CLANG"
+
+            echo "✔ Memakai Google AOSP Clang: $SELECTED_REV (branch: $SELECTED_BRANCH)"
+            echo "CLANG_CREDIT_LABEL=Google AOSP Clang" >> "$GITHUB_ENV"
+            echo "CLANG_CREDIT_DETAIL=Google AOSP Clang ($SELECTED_REV - branch $SELECTED_BRANCH)" >> "$GITHUB_ENV"
+          else
+            resolve_latest_asset() {
+              local repo="$1"
+              local pattern="$2"
+              local api_url="https://api.github.com/repos/${repo}/releases/latest"
+              local auth_hdr=()
+              [ -n "${GITHUB_TOKEN:-}" ] && auth_hdr=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+              curl -fsSL "${auth_hdr[@]}" -H "Accept: application/vnd.github+json" "$api_url" 2>/dev/null \
+                | grep -oE '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]+"' \
+                | cut -d'"' -f4 \
+                | grep -E "$pattern" \
+                | head -n1 || true
+            }
+
+            resolve_newest_asset() {
+              local repo="$1"
+              local pattern="$2"
+              local api_url="https://api.github.com/repos/${repo}/releases?per_page=30"
+              local auth_hdr=()
+              [ -n "${GITHUB_TOKEN:-}" ] && auth_hdr=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+              curl -fsSL "${auth_hdr[@]}" -H "Accept: application/vnd.github+json" "$api_url" 2>/dev/null \
+                | grep -oE '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]+"' \
+                | cut -d'"' -f4 \
+                | grep -E "$pattern" \
+                | head -n1 || true
+            }
+
+            DEFAULT_URL=""
+            CREDIT_LABEL="Custom Clang"
+            case "$PROVIDER" in
+              greenforce)
+                CREDIT_LABEL="Greenforce / Cirrus Clang"
+                GF_AUTH=()
+                [ -n "${GITHUB_TOKEN:-}" ] && GF_AUTH=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+                DEFAULT_URL=$(curl -fsSL "${GF_AUTH[@]}" -H "Accept: application/vnd.github+json" \
+                  "https://api.github.com/repos/greenforce-project/greenforce_clang/releases?per_page=30" 2>/dev/null \
+                  | grep -oE '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]+"' \
+                  | cut -d'"' -f4 \
+                  | grep -E 'gf-clang-[0-9.]+-[0-9]{8}\.tar\.(gz|zst|xz)$' \
+                  | sort -V | tail -n1 || true)
+                [ -n "$DEFAULT_URL" ] || DEFAULT_URL=$(resolve_latest_asset "greenforce-project/greenforce_clang" 'gf-clang-[0-9.]+-[0-9]{8}\.tar\.(gz|zst|xz)$')
+                if [ -z "$DEFAULT_URL" ]; then
+                  echo "⚠️ Greenforce: pencarian otomatis gagal, memakai URL cadangan"
+                  DEFAULT_URL="https://github.com/greenforce-project/greenforce_clang/releases/download/20261107/gf-clang-24.0.0-20261107.tar.gz"
+                fi
+                ;;
+              neutron)
+                CREDIT_LABEL="Neutron Clang"
+                NTAG=$(curl -fsSL "https://raw.githubusercontent.com/Neutron-Toolchains/clang-build-catalogue/main/latest.txt" 2>/dev/null \
+                  | grep -A1 tag | tail -n1 | tr -d '[:space:]' || true)
+                if echo "$NTAG" | grep -Eq '^[0-9]{8}$'; then
+                  DEFAULT_URL="https://github.com/Neutron-Toolchains/clang-build-catalogue/releases/download/${NTAG}/neutron-clang-${NTAG}.tar.zst"
+                else
+                  DEFAULT_URL=$(resolve_newest_asset "Neutron-Toolchains/clang-build-catalogue" 'neutron-clang-[0-9]+\.tar\.(zst|gz|xz)$')
+                fi
+                if [ -z "$DEFAULT_URL" ]; then
+                  DEFAULT_URL="https://github.com/Neutron-Toolchains/clang-build-catalogue/releases/download/06092026/neutron-clang-06092026.tar.zst"
+                fi
+                ;;
+              zyc)
+                CREDIT_LABEL="ZyC Clang"
+                DEFAULT_URL=$(curl -fsSL --retry 3 \
+                  "https://raw.githubusercontent.com/ZyCromerZ/Clang/main/Clang-main-link.txt" 2>/dev/null \
+                  | grep -oE 'https://[^[:space:]"]+\.(tar\.(gz|zst|xz)|tgz|txz)' | head -n1 || true)
+                if [ -z "$DEFAULT_URL" ]; then
+                  ZYC_AUTH=()
+                  [ -n "${GITHUB_TOKEN:-}" ] && ZYC_AUTH=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+                  DEFAULT_URL=$(curl -fsSL "${ZYC_AUTH[@]}" -H "Accept: application/vnd.github+json" \
+                    "https://api.github.com/repos/ZyCromerZ/Clang/releases?per_page=100" 2>/dev/null \
+                    | grep -oE '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]+"' \
+                    | cut -d'"' -f4 \
+                    | grep -E '\.(tar\.(gz|zst|xz)|tgz|txz)$' \
+                    | sort -V | tail -n1 || true)
+                fi
+                ;;
+              weebx)
+                CREDIT_LABEL="WeebX Clang"
+                DEFAULT_URL=$(resolve_newest_asset "XSans0/WeebX-Clang" '\.(tar\.(gz|zst|xz)|tgz|txz)$')
+                [ -n "$DEFAULT_URL" ] || DEFAULT_URL=$(resolve_latest_asset "XSans0/WeebX-Clang" '\.(tar\.(gz|zst|xz)|tgz|txz)$')
+                ;;
+              slimllvm)
+                # Slim LLVM (Nathan Chancellor, kernel.org)
+                CREDIT_LABEL="Slim LLVM (kernel.org)"
+                SLIM_BASE="https://kernel.org/pub/tools/llvm"
+                SLIM_FILE=""
+                for SLIM_PAGE in "${SLIM_BASE}/" "${SLIM_BASE}/files/"; do
+                  SLIM_FILE=$(curl -fsSL --retry 3 "$SLIM_PAGE" 2>/dev/null \
+                    | grep -oE 'llvm-[0-9]+\.[0-9]+\.[0-9]+-x86_64\.tar\.xz' \
+                    | sort -uV | tail -n1 || true)
+                  [ -n "$SLIM_FILE" ] && break
+                done
+                if [ -n "$SLIM_FILE" ]; then
+                  DEFAULT_URL="${SLIM_BASE}/files/${SLIM_FILE}"
+                else
+                  echo "⚠️ Slim LLVM: daftar rilis tidak terbaca, memakai URL cadangan (BUKAN yang terbaru)"
+                  DEFAULT_URL="${SLIM_BASE}/files/llvm-23.1.8-x86_64.tar.xz"
+                fi
+                echo "ℹ️ Slim LLVM URL: ${DEFAULT_URL}"
+                ;;
+              aosp)
+                CREDIT_LABEL="Custom Clang (URL manual)"
+                ;;
+              *)
+                echo "❌ Provider Clang '$PROVIDER' tidak dikenal"
+                exit 1
+                ;;
+            esac
+
+            CLANG_URL="${IN_CUSTOM_URL:-$DEFAULT_URL}"
+            if [ -z "$CLANG_URL" ]; then
+              echo "❌ URL rilis untuk provider '$PROVIDER' tidak ditemukan."
+              exit 1
+            fi
+
+            TMP_CLANG="$RUNNER_TEMP/custom_clang_extract"
+            rm -rf "$TMP_CLANG"
+            mkdir -p "$TMP_CLANG"
+
+            echo "⬇️ Mengunduh $CREDIT_LABEL dari: $CLANG_URL"
+            if ! aria2c -x 16 -s 16 -k 1M --file-allocation=none --max-tries=3 --retry-wait=2 \
+              -d "$RUNNER_TEMP" -o clang_archive "$CLANG_URL"; then
+              echo "⚠️ aria2c gagal, mencoba curl"
+              rm -f "$RUNNER_TEMP/clang_archive"
+              curl -fL --retry 3 --retry-delay 2 -o "$RUNNER_TEMP/clang_archive" "$CLANG_URL" \
+                || curl -fL --retry 3 --retry-delay 2 -o "$RUNNER_TEMP/clang_archive" \
+                     "${CLANG_URL/https:\/\/kernel.org\/pub\//https:\/\/mirrors.kernel.org\/pub\/}"
+            fi
+
+            tar -xf "$RUNNER_TEMP/clang_archive" -C "$TMP_CLANG"
+
+            CLANG_BIN=$(find "$TMP_CLANG" \( -type f -o -type l \) -path '*/bin/clang' | head -n1)
+            [ -n "$CLANG_BIN" ] || { echo "❌ Binary clang tidak ditemukan di arsip"; exit 1; }
+
+            EXTRACTED_ROOT=$(dirname "$(dirname "$CLANG_BIN")")
+            cp -a "$EXTRACTED_ROOT"/. "$CLANG_DIR"/
+            rm -rf "$TMP_CLANG" "$RUNNER_TEMP/clang_archive"
+
+            echo "✔ Memakai $CREDIT_LABEL"
+            echo "CLANG_CREDIT_LABEL=$CREDIT_LABEL" >> "$GITHUB_ENV"
+            echo "CLANG_CREDIT_DETAIL=$CREDIT_LABEL ($CLANG_URL)" >> "$GITHUB_ENV"
+          fi
+
+          if [ ! -e /usr/lib/x86_64-linux-gnu/libtinfo.so.6 ] && [ -e /lib/x86_64-linux-gnu/libtinfo.so.6 ]; then
+            sudo ln -sf /lib/x86_64-linux-gnu/libtinfo.so.6 /usr/lib/x86_64-linux-gnu/libtinfo.so.6 || true
+          fi
+
+          missing_libs() {
+            local b
+            for b in "$CLANG_DIR"/bin/*; do
+              [ -f "$b" ] && [ -x "$b" ] || continue
+              ldd "$b" 2>/dev/null | grep 'not found' || true
+            done | sort -u
+          }
+          MISSING="$(missing_libs || true)"
+          if [ -n "$MISSING" ]; then
+            sudo apt-get update -qq || true
+            sudo apt-get install -y libxml2 libzstd1 zlib1g libtinfo6 libncurses6 >/dev/null 2>&1 || true
+            sudo ldconfig || true
+          fi
+
+          if [ ! -x "$CLANG_DIR/bin/ld.lld" ] || ! "$CLANG_DIR/bin/ld.lld" --version >/dev/null 2>&1; then
+            sudo apt-get update -qq || true
+            sudo apt-get install -y lld >/dev/null
+            SYS_LLD=$(ls -1 /usr/lib/llvm-*/bin/ld.lld 2>/dev/null | sort -V | tail -n1 || true)
+            [ -n "$SYS_LLD" ] || { echo "❌ ld.lld sistem tidak ditemukan"; exit 1; }
+            ln -sf "$SYS_LLD" "$CLANG_DIR/bin/ld.lld"
+          fi
+          "$CLANG_DIR/bin/ld.lld" --version
+          "$CLANG_DIR/bin/clang" --version
+
+          echo "CLANG_DIR=$CLANG_DIR" >> "$GITHUB_ENV"
+          echo "CLANG_VERSION=$("$CLANG_DIR/bin/clang" --version | head -n1)" >> "$GITHUB_ENV"
+
+      - name: "🔧 Siapkan kernel-build-tools"
+        run: |
+          set -e
+          if [ -n "$IN_TOOLS_REF" ]; then
+            git clone --depth=1 --branch "$IN_TOOLS_REF" "$IN_TOOLS_REPO" "$HOME/kbt"
+          else
+            git clone --depth=1 "$IN_TOOLS_REPO" "$HOME/kbt"
+          fi
+          if [ -d "$HOME/kbt/linux_musl-x86/bin" ]; then
+            KBT_BIN="$HOME/kbt/linux_musl-x86/bin"
+          elif [ -d "$HOME/kbt/linux-x86/bin" ]; then
+            echo "⚠ linux_musl-x86 tidak ada, pakai linux-x86"
+            KBT_BIN="$HOME/kbt/linux-x86/bin"
+          else
+            echo "❌ Folder bin kernel-build-tools tidak ditemukan:"; ls "$HOME/kbt"; exit 1
+          fi
+          echo "KBT_BIN=$KBT_BIN" >> "$GITHUB_ENV"
+          ls "$KBT_BIN" | head -30
+
+      - name: "🛡️ Add BakaSU (root = bakasu)"
+        if: ${{ matrix.variant == 'bakasu' }}
+        run: |
+          set -euo pipefail
+          cd "$KDIR"
+
+          KSU_REPO="${IN_KSU_REPO:-Baka-SU/BakaSU}"
+          KSU_REF="${IN_KSU_REF:-main}"
+
+          rm -rf BakaSU
+          if ! git clone "https://github.com/${KSU_REPO}" BakaSU; then
+            echo "❌ Gagal clone https://github.com/${KSU_REPO}"
+            echo "   Pastikan repo benar (default: Baka-SU/BakaSU)"
+            exit 1
+          fi
+          if ! git -C BakaSU checkout "$KSU_REF" 2>/dev/null; then
+            git -C BakaSU fetch --depth=1 origin "$KSU_REF" || {
+              echo "❌ Ref '$KSU_REF' tidak ditemukan. Branch yang tersedia:"
+              git -C BakaSU branch -r
+              exit 1
+            }
+            git -C BakaSU checkout FETCH_HEAD
+          fi
+          KSU_HASH=$(git -C BakaSU rev-parse --short=12 HEAD)
+          echo "✔ BakaSU: ${KSU_REPO}@${KSU_REF} (${KSU_HASH})"
+
+          test -d BakaSU/kernel || { echo "❌ BakaSU/kernel tidak ada"; exit 1; }
+          test -f BakaSU/kernel/Kconfig || { echo "❌ BakaSU/kernel/Kconfig tidak ada"; exit 1; }
+
+          ln -sfn ../BakaSU/kernel drivers/kernelsu
+          grep -q "kernelsu" drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
+          grep -q "kernelsu" drivers/Kconfig  || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          test -f drivers/kernelsu/Kconfig || { echo "❌ Symlink kernelsu rusak"; exit 1; }
+
+          sed -i '/^CONFIG_KSU\(=\|_\)/d' "$DEFCONFIG_PATH"
+          if [ "$IN_SUSFS" = "yes" ]; then
+            printf '%s\n' CONFIG_KSU=y CONFIG_KSU_SUSFS=y >> "$DEFCONFIG_PATH"
+          else
+            printf '%s\n' CONFIG_KSU=y CONFIG_KSU_TRACEPOINT_HOOK=y CONFIG_KPROBES=y CONFIG_HAVE_KPROBES=y CONFIG_KPROBE_EVENTS=y >> "$DEFCONFIG_PATH"
+          fi
+
+          echo "KSU_HASH=$KSU_HASH" >> "$GITHUB_ENV"
+          echo "KSU_REPO_USED=$KSU_REPO" >> "$GITHUB_ENV"
+
+      - name: "🧬 Apply SUSFS - BakaSU"
+        if: ${{ matrix.variant == 'bakasu' && github.event.inputs.useSusfs == 'yes' }}
+        run: |
+          set -euo pipefail
+          cd "$KDIR"
+
+          SUSFS_URL="https://gitlab.com/simonpunk/susfs4ksu.git"
+          if [ -n "${IN_SUSFS_BRANCH:-}" ]; then
+            CANDS="$IN_SUSFS_BRANCH"
+          else
+            CANDS="gki-android18-7.3 gki-android17-6.18 gki-android16-6.12"
+          fi
+
+          SUSFS_BRANCH=""
+          for b in $CANDS; do
+            if git ls-remote --exit-code --heads "$SUSFS_URL" "refs/heads/$b" >/dev/null 2>&1; then
+              SUSFS_BRANCH="$b"; break
+            fi
+            echo "ℹ️ susfs4ksu: branch $b tidak ada"
+          done
+          if [ -z "$SUSFS_BRANCH" ]; then
+            echo "❌ Tidak ada branch susfs4ksu yang cocok. Branch yang tersedia:"
+            git ls-remote --heads "$SUSFS_URL" | sed 's#.*refs/heads/##'
+            echo "   Isi input susfsBranch, atau set useSusfs = no."
+            exit 1
+          fi
+          echo "✔ Memakai susfs4ksu branch: $SUSFS_BRANCH"
+
+          SRC="$RUNNER_TEMP/susfs4ksu"
+          rm -rf "$SRC"
+          git clone --depth=1 -b "$SUSFS_BRANCH" "$SUSFS_URL" "$SRC" || {
+            echo "❌ Gagal clone susfs4ksu branch '$SUSFS_BRANCH'"
+            exit 1
+          }
+          KP="$SRC/kernel_patches"
+          PATCH=$(ls "$KP"/50_add_susfs_in_*.patch 2>/dev/null | head -n1 || true)
+          [ -n "$PATCH" ] || { echo "❌ Patch 50_add_susfs_in_* tidak ada, isi $KP:"; ls "$KP"; exit 1; }
+          echo "✔ Patch: $PATCH"
+          if [ "$SUSFS_BRANCH" != "gki-android18-7.3" ]; then
+            echo "⚠️ Branch $SUSFS_BRANCH bukan untuk Linux 7.3; patch bisa gagal atau tidak kompatibel."
+          fi
+
+          STAT_ADAPT=0
+          if perl -0ne 'exit(!/\terror = vfs_getattr\(&path, stat, request_mask, flags\);\n\tif \(error\)\n\t\tgoto out_path;\n/)' fs/stat.c; then
+            perl -0pi -e 's/(\terror = vfs_getattr\(&path, stat, request_mask, flags\);\n)\tif \(error\)\n\t\tgoto out_path;\n/$1/' fs/stat.c
+            STAT_ADAPT=1
+          fi
+
+          if ! patch -p1 --no-backup-if-mismatch < "$PATCH"; then
+            echo "❌ Patch SUSFS gagal. Hunk yang ditolak:"
+            for r in $(find . -name '*.rej' | sort); do echo "----- $r"; cat "$r"; done
+            exit 1
+          fi
+
+          if [ "$STAT_ADAPT" = 1 ]; then
+            perl -0pi -e 's/(\terror = vfs_getattr\(&path, stat, request_mask, flags\);\n)/$1\tif (error)\n\t\tgoto out_path;\n/' fs/stat.c
+          fi
+
+          cp -f "$KP/fs/susfs.c" fs/susfs.c
+          cp -f "$KP"/include/linux/susfs*.h include/linux/
+          grep -q 'susfs' fs/Makefile || echo 'obj-$(CONFIG_KSU_SUSFS) += susfs.o' >> fs/Makefile
+
+          MISS=0
+          chk() { grep -q "$1" "$2" || { echo "❌ Hook $1 tidak ada di $2"; MISS=1; }; }
+          chk ksu_handle_setresuid kernel/sys.c
+          chk ksu_handle_execveat fs/exec.c
+          chk ksu_handle_faccessat fs/open.c
+          chk ksu_handle_sys_read fs/read_write.c
+          chk ksu_handle_stat fs/stat.c
+          chk ksu_handle_vfs_fstat fs/stat.c
+          chk ksu_handle_sys_reboot kernel/reboot.c
+          chk ksu_handle_input_handle_event drivers/input/input.c
+          [ "$MISS" = 0 ] || exit 1
+
+          printf '%s\n' \
+            CONFIG_KSU_SUSFS_SUS_PATH=y \
+            CONFIG_KSU_SUSFS_SUS_MOUNT=y \
+            CONFIG_KSU_SUSFS_SUS_KSTAT=y \
+            CONFIG_KSU_SUSFS_SPOOF_UNAME=y \
+            CONFIG_KSU_SUSFS_ENABLE_LOG=y \
+            CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y \
+            CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y \
+            CONFIG_KSU_SUSFS_OPEN_REDIRECT=y \
+            CONFIG_KSU_SUSFS_SUS_MAP=y \
+            >> "$DEFCONFIG_PATH"
+
+          grep -E '^#define SUSFS_VERSION' include/linux/susfs.h || true
+          echo "SUSFS_ON=yes" >> "$GITHUB_ENV"
+          echo "SUSFS_BRANCH_USED=$SUSFS_BRANCH" >> "$GITHUB_ENV"
+
+      - name: "🏗️ Build ${{ matrix.variant }}"
+        run: |
+          set -o pipefail
+          # bakasu diintegrasi workflow ini, jadi ci/build.sh dijalankan
+          # sebagai noksu supaya tidak memasang SukiSU.
+          if [ "$VARIANT" = "bakasu" ]; then BUILD_VARIANT=noksu; else BUILD_VARIANT="$VARIANT"; fi
+          echo "ci/build.sh VARIANT=$BUILD_VARIANT"
+          # kernel-build-tools paling depan di PATH (README repo), lalu clang.
+          export PATH="$KBT_BIN:$CLANG_DIR/bin:$PATH"
+          export CLANG_DIR
+          cd src
+          touch ../build.marker
+          VARIANT="$BUILD_VARIANT" bash ci/build.sh 2>&1 | tee ../build.log
+
+      - name: "🔎 Cek root benar-benar ikut terbuild"
+        if: ${{ matrix.variant == 'bakasu' }}
+        run: |
+          set -e
+          CFGS=$(find src -name .config -newer build.marker 2>/dev/null || true)
+          if [ -z "$CFGS" ]; then
+            echo "⚠️ Tidak ada .config baru ditemukan, tidak bisa memverifikasi CONFIG_KSU."
+            exit 0
+          fi
+          if echo "$CFGS" | xargs grep -l '^CONFIG_KSU=y' >/dev/null 2>&1; then
+            echo "✔ CONFIG_KSU=y ada di config hasil build"
+            [ "${SUSFS_ON:-no}" = "yes" ] && { echo "$CFGS" | xargs grep -h '^CONFIG_KSU_SUSFS=' | head -n1 || echo "⚠️ CONFIG_KSU_SUSFS tidak muncul di .config"; }
+          else
+            echo "❌ CONFIG_KSU=y TIDAK ada di .config hasil build."
+            echo "   ci/build.sh kemungkinan mengabaikan/menimpa sapphire_defconfig. Zip ini TIDAK punya root."
+            echo "$CFGS"
+            exit 1
+          fi
+
+      - name: "🔎 Cari zip hasil build"
+        run: |
+          set -e
+          cd src
+          Z=$(find . -type f -name '*.zip' -newer ../build.marker -not -path './.git/*' | head -n 5)
+          echo "Kandidat zip:"; echo "$Z"
+          FIRST=$(echo "$Z" | head -n 1)
+          [ -n "$FIRST" ] || { echo "❌ Tidak ada zip baru setelah build. Cek build.log."; exit 1; }
+          echo "BUILT_ZIP=$(pwd)/${FIRST#./}" >> "$GITHUB_ENV"
+
+      - name: "📦 Repack: nama + kredit"
+        run: |
+          set -e
+          BUILD_TIME=$(date +%Y%m%d-%H%M)
+          case "$VARIANT" in
+            bakasu) ROOT_LABEL="BakaSU" ;;
+            sukisu) ROOT_LABEL="SukiSU" ;;
+            *)      ROOT_LABEL="NoKSU" ;;
+          esac
+          SUSFS_TAG=""
+          [ "${SUSFS_ON:-no}" = "yes" ] && SUSFS_TAG="_SUSFS"
+
+          if [ "$IN_REPACK" != "yes" ]; then
+            cp "$BUILT_ZIP" "./$(basename "$BUILT_ZIP")"
+            echo "ZIP_PATH=$(pwd)/$(basename "$BUILT_ZIP")" >> "$GITHUB_ENV"
+            echo "ZIP_NAME=$(basename "$BUILT_ZIP")" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
+          rm -rf repack && mkdir repack && cd repack
+          unzip -q "$BUILT_ZIP"
+
+          if [ -f anykernel.sh ] && grep -q '^kernel\.string=' anykernel.sh; then
+            sed -i "s/^kernel\.string=.*/kernel.string=${IN_NAME} Kernel 7.3/" anykernel.sh
+          else
+            echo "⚠ anykernel.sh/kernel.string tidak ditemukan, dilewati"
+          fi
+
+          {
+            echo "$IN_NAME Kernel 7.3 - Redmi Note 13 4G (sapphire, sapphiren)"
+            echo
+            echo "- Angelpro09xd: FirstKernel-4-Sapphire (kernel 7.3, modul vendor, device tree)"
+            echo "- Google (AOSP): Android Common Kernel android18-7.3"
+            echo "- Linux kernel developers"
+            echo "- osm0sis: AnyKernel3"
+            [ "$VARIANT" = "bakasu" ] && echo "- Baka-SU: BakaSU (root)"
+            [ "$VARIANT" = "sukisu" ] && echo "- SukiSU-Ultra developers: root"
+            [ "${SUSFS_ON:-no}" = "yes" ] && echo "- simonpunk: SUSFS"
+            [ -n "${CLANG_CREDIT_LABEL:-}" ] && echo "- $CLANG_CREDIT_LABEL: compiler"
+            echo
+            echo "Source : $IN_REPO (branch: $IN_BRANCH, commit: $SRC_COMMIT)"
+            echo "Clang  : ${CLANG_CREDIT_DETAIL:-?}"
+            [ "$VARIANT" = "bakasu" ] && echo "BakaSU : ${KSU_REPO_USED:-?}@${IN_KSU_REF:-main} (${KSU_HASH:-?})"
+            [ "${SUSFS_ON:-no}" = "yes" ] && echo "SUSFS  : https://gitlab.com/simonpunk/susfs4ksu (branch: ${SUSFS_BRANCH_USED:-?})"
+            echo "Varian : $VARIANT"
+            echo "License: GPLv2"
+          } > CREDITS.txt
+
+          ZIP_NAME="${IN_NAME}-Kernel_7.3_${ROOT_LABEL}${SUSFS_TAG}_${SRC_COMMIT}_${BUILD_TIME}.zip"
+          zip -r9 "../$ZIP_NAME" . -x '.git/*'
+          cd ..
+          echo "ZIP_PATH=$(pwd)/$ZIP_NAME" >> "$GITHUB_ENV"
+          echo "ZIP_NAME=$ZIP_NAME" >> "$GITHUB_ENV"
+
+      - name: "🧾 Ringkasan"
+        run: |
+          {
+            echo "### 📦 ${ZIP_NAME}"
+            echo "- Source: ${IN_REPO} (branch: ${IN_BRANCH}, commit: ${SRC_COMMIT})"
+            echo "- Varian: ${VARIANT}"
+            echo "- Clang: ${CLANG_CREDIT_DETAIL:-?}"
+            echo "- ${CLANG_VERSION:-}"
+            [ "$VARIANT" = "bakasu" ] && echo "- BakaSU: ${KSU_REPO_USED:-?} (${KSU_HASH:-?})"
+            [ "${SUSFS_ON:-no}" = "yes" ] && echo "- SUSFS branch: ${SUSFS_BRANCH_USED:-?}"
+            echo "- Ukuran: $(du -h "$ZIP_PATH" | cut -f1)"
+            echo "- Uji dulu: fastboot boot / backup boot sebelum flash permanen"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: "📤 Upload zip"
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ env.ZIP_NAME }}
+          path: ${{ env.ZIP_PATH }}
+          retention-days: 7
+
+      - name: "📤 Upload log build (jika gagal)"
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: build-log-${{ matrix.variant }}
+          path: build.log
+          retention-days: 3
+          if-no-files-found: ignore
