@@ -178,6 +178,27 @@ jobs:
           echo "DEFCONFIG_PATH=$(pwd)/$DEFCONFIG" >> "$GITHUB_ENV"
           df -h /
 
+      - name: "🔍 Periksa ci/build.sh (apakah clang bisa diganti?)"
+        run: |
+          cd src
+          echo "===== Baris terkait clang/toolchain di ci/ ====="
+          grep -n -i -E 'clang|llvm|CLANG_DIR|CC=|LD=|prebuilts|toolchain|fetch|curl|wget|git clone|pahole|musl' ci/*.sh 2>/dev/null | head -n 120 || true
+          echo
+          echo "===== Hasil analisis otomatis ====="
+          if grep -q -i -E 'curl|wget|git clone' ci/build.sh && grep -q -i -E 'clang' ci/build.sh && grep -i -E 'curl|wget|git clone' ci/build.sh | grep -q -i -E 'clang|llvm|prebuilts'; then
+            echo "⚠️ ci/build.sh tampaknya MENGUNDUH toolchain sendiri. Clang pilihan Anda bisa diabaikan."
+          else
+            echo "ℹ️ ci/build.sh tidak terlihat mengunduh clang sendiri."
+          fi
+          if grep -q -E 'clang-r[0-9a-z]+' ci/*.sh 2>/dev/null; then
+            echo "⚠️ Revisi clang ditulis tetap di skrip:"; grep -n -o -E 'clang-r[0-9a-z]+' ci/*.sh | sort -u
+          fi
+          if grep -q -E 'CLANG_DIR' ci/build.sh; then
+            echo "✔ build.sh membaca CLANG_DIR (clang bisa diarahkan dari luar)"
+          else
+            echo "ℹ️ build.sh tidak membaca CLANG_DIR; mengandalkan PATH"
+          fi
+
       - name: "⚡ Setup Clang (${{ github.event.inputs.clangProvider }})"
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -655,6 +676,34 @@ jobs:
           else
             echo "⚠ anykernel.sh/kernel.string tidak ditemukan, dilewati"
           fi
+
+          # Banner ASCII HiiHuu (blok, tanpa backslash), ditampilkan installer
+          cat > banner << 'EOT'
+          ======================================
+
+          ██░░██░░░░░░░░░░██░░██░░░░░░░░░░░░░░░░
+          ██░░██░░██░░██░░██░░██░░░░░░░░░░░░░░░░
+          ██████░░░░░░░░░░██████░░░░░░░░░░░░░░░░
+          ██░░██░░██░░██░░██░░██░░██░░██░░██░░██
+          ██░░██░░██░░██░░██░░██░░██░░██░░██░░██
+          ██░░██░░██░░██░░██░░██░░██████░░██████
+
+                     K  E  R  N  E  L
+          ======================================
+          EOT
+          grep -q '█' banner || { echo "❌ File banner kosong"; exit 1; }
+          UBIN=META-INF/com/google/android/update-binary
+          if [ -f "$UBIN" ] && grep -q 'banner' "$UBIN"; then
+            echo "✔ update-binary mendukung file banner"
+          elif [ -f anykernel.sh ]; then
+            echo "⚠ update-binary tidak mendukung banner, banner dicetak lewat anykernel.sh"
+            {
+              printf 'ui_print " "\n'
+              while IFS= read -r L; do printf 'ui_print "%s"\n' "$L"; done < banner
+              printf 'ui_print " "\n'
+            } >> anykernel.sh
+          fi
+          echo "✔ Banner ASCII dipasang:"; cat banner
 
           {
             echo "$IN_NAME Kernel 7.3 - Redmi Note 13 4G (sapphire, sapphiren)"
