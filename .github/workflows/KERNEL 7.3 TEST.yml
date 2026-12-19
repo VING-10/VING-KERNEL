@@ -196,8 +196,6 @@ jobs:
       - name: "📦 Install dependensi"
         run: |
           sudo apt-get update
-          # dwarves (pahole) sengaja TIDAK dipasang: pahole 1.25 distro gagal
-          # di langkah BTF; pahole dibuild dari source di langkah berikutnya.
           sudo apt-get install -y --no-install-recommends \
             git curl ca-certificates zip unzip xz-utils zstd lz4 bc bison flex \
             make gcc g++ libssl-dev libelf-dev cpio rsync python3 python3-pip \
@@ -206,16 +204,66 @@ jobs:
       - name: "📥 Clone source FirstKernel"
         run: |
           set -e
-          # Riwayat git kernel sangat besar: ambil snapshot terbaru saja.
-          git clone --depth=1 --single-branch --branch "$IN_BRANCH" "$IN_REPO" src
-          cd src
-          echo "Commit: $(git rev-parse --short HEAD)"
+          
+          # Optimasi konfigurasi Git untuk repositori besar
+          git config --global http.postBuffer 1048576000
+          git config --global http.lowSpeedLimit 1000
+          git config --global http.lowSpeedTime 600
+          git config --global core.compression 0
+          git config --global pack.threads 4
+
+          MAX_RETRIES=4
+          RETRY_COUNT=0
+          SUCCESS=false
+
+          while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do
+            RETRY_COUNT=$((RETRY_COUNT + 1))
+            echo "📥 [Mencoba $RETRY_COUNT/$MAX_RETRIES] Cloning $IN_REPO (branch: $IN_BRANCH)..."
+            rm -rf src
+            if git clone --depth=1 --single-branch --branch "$IN_BRANCH" "$IN_REPO" src; then
+              SUCCESS=true
+              break
+            fi
+            echo "⚠️ Gagal cloning, mencoba lagi dalam 20 detik..."
+            sleep 20
+          done
+
+          # Fallback ke download tarball jika git clone gagal terus-menerus
+          if [ "$SUCCESS" = "false" ]; then
+            echo "⚠️ Gagal clone via git depth=1 setelah $MAX_RETRIES percobaan. Menggunakan fallback tarball..."
+            rm -rf src && mkdir -p src
+            REPO_PATH=$(echo "$IN_REPO" | sed -E 's|https://github.com/||' | sed 's/\.git$//')
+            API_URL="https://api.github.com/repos/${REPO_PATH}/commits/${IN_BRANCH}"
+            COMMIT_SHA=$(curl -s -H "Accept: application/vnd.github.v3+json" "$API_URL" | grep -m1 '"sha":' | cut -d'"' -f4 | cut -c1-7 || echo "tarball")
+            TAR_URL="https://github.com/${REPO_PATH}/archive/refs/heads/${IN_BRANCH}.tar.gz"
+            echo "⬇️ Mengunduh tarball dari $TAR_URL..."
+            if curl -fL --retry 5 --retry-delay 10 -o src.tar.gz "$TAR_URL"; then
+              tar -xzf src.tar.gz --strip-components=1 -C src
+              rm -f src.tar.gz
+              cd src
+              git init >/dev/null
+              git config user.name "HiiHuu"
+              git config user.email "hiihuu@example.com"
+              git add -A >/dev/null 2>&1 || true
+              git commit -m "Snapshot FirstKernel 7.3 ($IN_BRANCH)" >/dev/null 2>&1 || true
+              echo "Commit: $COMMIT_SHA (via tarball)"
+              echo "SRC_COMMIT=$COMMIT_SHA" >> "$GITHUB_ENV"
+            else
+              echo "❌ Gagal total mendapatkan source FirstKernel."
+              exit 1
+            fi
+          else
+            cd src
+            COMMIT_SHA=$(git rev-parse --short HEAD)
+            echo "Commit: $COMMIT_SHA"
+            echo "SRC_COMMIT=$COMMIT_SHA" >> "$GITHUB_ENV"
+          fi
+
           [ -f ci/build.sh ] || { echo "❌ ci/build.sh tidak ada di branch $IN_BRANCH. Isi root:"; ls -la; exit 1; }
-          [ -f kernel/Makefile ] || { echo "❌ kernel/Makefile tidak ada (struktur repo berubah). Isi root:"; ls -la; exit 1; }
+          [ -f kernel/Makefile ] || { echo "❌ kernel/Makefile tidak ada. Isi root:"; ls -la; exit 1; }
           DEFCONFIG=$(find kernel/arch/arm64/configs -name 'sapphire_defconfig' | head -n1 || true)
           [ -n "$DEFCONFIG" ] || { echo "❌ sapphire_defconfig tidak ditemukan"; exit 1; }
           echo "✔ defconfig: $DEFCONFIG"
-          echo "SRC_COMMIT=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
           echo "KDIR=$(pwd)/kernel" >> "$GITHUB_ENV"
           echo "DEFCONFIG_PATH=$(pwd)/$DEFCONFIG" >> "$GITHUB_ENV"
           df -h /
@@ -403,7 +451,6 @@ jobs:
                 [ -n "$DEFAULT_URL" ] || DEFAULT_URL=$(resolve_latest_asset "XSans0/WeebX-Clang" '\.(tar\.(gz|zst|xz)|tgz|txz)$')
                 ;;
               slimllvm)
-                # Slim LLVM (Nathan Chancellor, kernel.org)
                 CREDIT_LABEL="Slim LLVM (kernel.org)"
                 SLIM_BASE="https://kernel.org/pub/tools/llvm"
                 SLIM_FILE=""
@@ -416,7 +463,7 @@ jobs:
                 if [ -n "$SLIM_FILE" ]; then
                   DEFAULT_URL="${SLIM_BASE}/files/${SLIM_FILE}"
                 else
-                  echo "⚠️ Slim LLVM: daftar rilis tidak terbaca, memakai URL cadangan (BUKAN yang terbaru)"
+                  echo "⚠️ Slim LLVM: daftar rilis tidak terbaca, memakai URL cadangan"
                   DEFAULT_URL="${SLIM_BASE}/files/llvm-23.1.8-x86_64.tar.xz"
                 fi
                 echo "ℹ️ Slim LLVM URL: ${DEFAULT_URL}"
@@ -659,7 +706,6 @@ jobs:
                   return src, 'ganti/hapus berdasarkan baris yang dihapus'
               if add and meaningful(add) and find_block(src, add):
                   return src, 'sudah ada, dilewati'
-              # anchor sebelum: jendela berurutan dari pre, terpanjang & terdekat dulu
               n = len(pre)
               for L in range(n, 0, -1):
                   for e in range(n, L - 1, -1):
@@ -674,7 +720,6 @@ jobs:
                           pos = c[0] + L
                           src[pos:pos] = add
                           return src, 'dipasang setelah anchor (%d baris konteks)' % L
-              # anchor sesudah
               m = len(post)
               for L in range(m, 0, -1):
                   for b in range(0, m - L + 1):
@@ -803,7 +848,6 @@ jobs:
           python3 -c "import ast,sys;ast.parse(open(sys.argv[1]).read())" "$RUNNER_TEMP/fix_rej.py"
           bash -n "$RUNNER_TEMP/susfs_apply.sh"
 
-          # SUSFS dipaksa: kalau gagal, build berhenti (tanpa fallback)
           if bash "$RUNNER_TEMP/susfs_apply.sh"; then
             echo "SUSFS_ON=yes" >> "$GITHUB_ENV"
             echo "✔ SUSFS terpasang"
@@ -824,12 +868,11 @@ jobs:
           rm -rf BakaSU
           if ! git clone "https://github.com/${KSU_REPO}" BakaSU; then
             echo "❌ Gagal clone https://github.com/${KSU_REPO}"
-            echo "   Pastikan repo benar (default: Baka-SU/BakaSU)"
             exit 1
           fi
           if ! git -C BakaSU checkout "$KSU_REF" 2>/dev/null; then
             git -C BakaSU fetch --depth=1 origin "$KSU_REF" || {
-              echo "❌ Ref '$KSU_REF' tidak ditemukan. Branch yang tersedia:"
+              echo "❌ Ref '$KSU_REF' tidak ditemukan."
               git -C BakaSU branch -r
               exit 1
             }
@@ -949,9 +992,6 @@ jobs:
           REPORT="$GITHUB_WORKSPACE/bbr3-report.txt"
           : > "$REPORT"
 
-          # Forward-port Google BBRv3 untuk Linux 7.3 (2 commit di atas v7.3):
-          #   "tcp/bbr3: add BBRv3 congestion control" + "bbr: Fix bbr name to bbr3"
-          # Hasil: modul terpisah tcp_bbr3.c, nama "bbr3", BBR v1 tidak disentuh.
           PIN=a52f724cc56d9bbd996d87eee693cc21c2520777
           URL=https://github.com/CachyOS/linux.git
           PATCH="$RUNNER_TEMP/bbr3.patch"
@@ -1021,7 +1061,6 @@ jobs:
           case "$IN_BBR" in
             bbr3)
               set_cfg CONFIG_TCP_CONG_BBR3 y
-              # BBRv3 (CachyOS) tidak boleh built-in bersamaan dengan BBR v1
               sed -i -E '/^(# )?CONFIG_TCP_CONG_BBR[= ]/d' "$CFG"
               echo '# CONFIG_TCP_CONG_BBR is not set' >> "$CFG"
               set_cfg CONFIG_NET_SCH_FQ y
@@ -1057,11 +1096,8 @@ jobs:
       - name: "🏗️ Build ${{ matrix.variant }}"
         run: |
           set -o pipefail
-          # bakasu diintegrasi workflow ini, jadi ci/build.sh dijalankan
-          # sebagai noksu supaya tidak memasang SukiSU.
           if [ "$VARIANT" = "bakasu" ]; then BUILD_VARIANT=noksu; else BUILD_VARIANT="$VARIANT"; fi
           echo "ci/build.sh VARIANT=$BUILD_VARIANT"
-          # kernel-build-tools paling depan di PATH (README repo), lalu clang.
           export PATH="$KBT_BIN:$CLANG_DIR/bin:$PATH"
           export CLANG_DIR
           cd src
@@ -1079,8 +1115,6 @@ jobs:
           fi
           if ! echo "$CFGS" | xargs grep -l '^CONFIG_KSU=y' >/dev/null 2>&1; then
             echo "❌ CONFIG_KSU=y TIDAK ada di .config hasil build."
-            echo "   ci/build.sh kemungkinan menimpa sapphire_defconfig. Zip ini TIDAK punya root."
-            echo "$CFGS"
             exit 1
           fi
           echo "✔ CONFIG_KSU=y ada di config hasil build"
@@ -1190,7 +1224,6 @@ jobs:
             echo "⚠ anykernel.sh/kernel.string tidak ditemukan, dilewati"
           fi
 
-          # Banner ASCII HiiHuu (blok, tanpa backslash), ditampilkan installer
           cat > banner << 'EOT'
           ======================================
 
