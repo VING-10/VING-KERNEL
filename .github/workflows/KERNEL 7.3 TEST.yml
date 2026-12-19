@@ -670,11 +670,34 @@ jobs:
           VARIANT="noksu" bash ci/build.sh 2>&1 | tee ../build.log
           RC=${PIPESTATUS[0]}
           if [ "$RC" -ne 0 ]; then
-            grep -n -C 25 -E 'Error [0-9]+|error:|\*\*\* ' ../build.log | tail -n 150 > ../build-errors.txt || true
+            {
+              echo "=== Konteks sebelum error make pertama ==="
+              grep -n -B 8 -m1 '\*\*\* ' ../build.log || true
+              echo
+              echo "=== Semua baris error ==="
+              grep -n -E '\*\*\* |error:|Error [0-9]+' ../build.log | tail -n 80 || true
+            } > ../build-errors.txt 2>&1 || true
+            {
+              echo "=== make --version ==="
+              make --version | head -n1
+              echo "=== which make ==="
+              command -v make
+              echo "=== scripts/Makefile.lib baris 365-385 ==="
+              sed -n '365,385p' kernel/scripts/Makefile.lib
+              echo "=== Kbuild/Makefile audio-kernel/ipc ==="
+              for f in $(find modules -path '*audio-kernel/ipc/Kbuild' -o -path '*audio-kernel/ipc/Makefile' | head -n 2); do
+                echo "--- $f"
+                head -n 70 "$f" | cat -A | sed 's/\$$//' | head -n 70
+              done
+            } > ../build-diag.txt 2>&1 || true
             {
               echo "### ❌ Ringkasan Error Build (${VARIANT})"
               echo '```text'
               cat ../build-errors.txt
+              echo '```'
+              echo '### 🔍 Diagnosa'
+              echo '```text'
+              cat ../build-diag.txt
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
             exit "$RC"
@@ -775,6 +798,7 @@ jobs:
           path: |
             build.log
             build-errors.txt
+            build-diag.txt
             bbr3-report.txt
           retention-days: 3
           if-no-files-found: ignore
