@@ -1,13 +1,4 @@
 # =====================================================================
-# VING Kernel Builder (Gabungan) - Redmi Note 13 4G (sapphire), GKI 5.15
-#
-#  Pilih SOURCE : google (GKI polos) | clo (GKI + CLO) | both (google + clo,
-#                 dipilih saat flash) | saroj (fork sapphire) | angel (Angel sapphire) | custom
-#  Pilih ROOT   : finasu | bakasu | ksunext          (berlaku untuk varian "ksu")
-#  Varian build : both (ksu + noksu, ada menu saat flash) | ksu | noksu
-#
-#  Disarankan untuk uji pertama: buildKSU = noksu (mengisolasi masalah source),
-#  lalu ksu. Uji boot dengan "fastboot boot" sebelum flash permanen.
 # =====================================================================
 name: "VING Kernel Builder (FinaSU / BakaSU / KernelSU-Next)"
 
@@ -241,7 +232,6 @@ jobs:
             echo "⚠️ kernelName berisi emoji/non-ASCII. Eksperimental: jika build gagal di modules_install, hapus emoji."
           fi
 
-          # Label hanya untuk GKI dan CLO; saroj, angel, dan custom lain tanpa label
           case "${SRC_URL:-}" in
             *android.googlesource.com/kernel/common*) LV="-$NAME-GKI" ;;
             *Codename-riho/Kernel_builder*|*codelinaro.org*) LV="-$NAME-CLO" ;;
@@ -595,7 +585,6 @@ jobs:
                 [ -n "$DEFAULT_URL" ] || DEFAULT_URL=$(resolve_latest_asset "XSans0/WeebX-Clang" '\.(tar\.(gz|zst|xz)|tgz|txz)$')
                 ;;
               slimllvm)
-                # Slim LLVM (Nathan Chancellor, kernel.org): dibangun dari tag llvmorg-<versi>, dioptimasi PGO
                 CREDIT_LABEL="Slim LLVM (kernel.org)"
                 SLIM_BASE="https://kernel.org/pub/tools/llvm"
                 SLIM_FILE=""
@@ -745,7 +734,6 @@ jobs:
             curl -fsSL --retry 3 "${AUTH[@]}" -H "Accept: application/vnd.github+json" "$1"
           }
 
-          # ---------- 1) Tentukan versi FinaSU ----------
           REL_JSON=$(api "https://api.github.com/repos/${KSU_REPO}/releases/latest" 2>/dev/null || true)
           LATEST_TAG=$(printf '%s' "$REL_JSON" | jq -r '.tag_name // empty' 2>/dev/null || true)
           if [ -z "$LATEST_TAG" ]; then
@@ -766,7 +754,6 @@ jobs:
               ;;
           esac
 
-          # ---------- 2) Clone + checkout (riwayat penuh, dipakai FinaSU untuk menghitung versi) ----------
           rm -rf FinaSU drivers/kernelsu
           git clone "https://github.com/${KSU_REPO}" FinaSU || { echo "❌ Gagal clone https://github.com/${KSU_REPO}"; exit 1; }
           if ! git -C FinaSU checkout --detach "$REF" 2>/dev/null; then
@@ -785,7 +772,6 @@ jobs:
           test -d FinaSU/kernel || { echo "❌ FinaSU/kernel tidak ada"; exit 1; }
           test -f FinaSU/kernel/Kconfig || { echo "❌ FinaSU/kernel/Kconfig tidak ada"; exit 1; }
 
-          # ---------- 3) Signature manager: otomatis dari APK rilis resmi ----------
           SIG="${IN_KSU_SIGNATURE:-}"
           SIZE=""; HASH=""
           if [ -n "$SIG" ]; then
@@ -871,7 +857,6 @@ jobs:
             fi
           fi
 
-          # Sertifikat Manager resmi FinaSU (CN=FolkSU), tercantum di dokumentasi resmi FinaSU
           OFFICIAL_SIZE="0x02cc"
           OFFICIAL_HASH="2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458"
 
@@ -892,7 +877,6 @@ jobs:
             echo "ℹ️ Sertifikat ini BERBEDA dari sertifikat resmi FinaSU (manager self-signed atau kunci rilis berganti). Pasang manager dengan sertifikat yang sama."
           fi
 
-          # ---------- 4) Integrasi ke source kernel (cara resmi dokumentasi: kernel/setup.sh --dir) ----------
           manual_link() {
             rm -f drivers/kernelsu
             ln -sfn ../FinaSU/kernel drivers/kernelsu
@@ -916,7 +900,6 @@ jobs:
           CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
           sed -i '/^CONFIG_KSU\(=\|_\)/d' "$CONFIG_FILE"
 
-          # Dependensi wajib FinaSU built-in (dokumentasi resmi: KSU, KPROBES, KALLSYMS_ALL, EXT4_FS, HEADERS_INSTALL)
           sed -i -E '/^(# )?CONFIG_(KPROBES|KALLSYMS|KALLSYMS_ALL|EXT4_FS|HEADERS_INSTALL)[= ]/d' "$CONFIG_FILE"
           printf '%s\n' \
             CONFIG_KPROBES=y \
@@ -979,7 +962,6 @@ jobs:
             exit 1
           }
 
-          # FinaSU menyebut commit susfs4ksu yang divalidasi (EXPECTED_COMMIT di scripts/check-susfs-upstream.sh)
           PIN=""
           PIN_FILE="FinaSU/scripts/check-susfs-upstream.sh"
           [ -f "$PIN_FILE" ] && PIN=$(grep -m1 'EXPECTED_COMMIT' "$PIN_FILE" | grep -oE '[0-9a-f]{40}' | head -n1 || true)
@@ -1347,7 +1329,6 @@ jobs:
           set_y CONFIG_TCP_CONG_CUBIC
           set_y CONFIG_TCP_CONG_WESTWOOD
 
-          # Tanpa BBRv3, cegah ADVANCED menambah modul lain yang tidak diminta
           if [ "${{ github.event.inputs.useBbrv3 }}" != "yes" ]; then
             for k in BIC HTCP; do
               grep -q "^CONFIG_TCP_CONG_$k=" "$CONFIG_FILE" || echo "# CONFIG_TCP_CONG_$k is not set" >> "$CONFIG_FILE"
@@ -1639,7 +1620,6 @@ jobs:
         run: |
           set -o pipefail
 
-          # Argumen make FinaSU (sesuai dokumentasi resmi Built-In Kernel Integration)
           KSU_ARGS=()
           if [ "${{ matrix.variant }}" = "ksu" ] && [ "${{ github.event.inputs.rootType }}" = "finasu" ]; then
             if [ "${{ github.event.inputs.requirePreinit }}" = "yes" ]; then
@@ -1668,9 +1648,6 @@ jobs:
           ld.lld --version || { echo "❌ ld.lld tidak bisa dijalankan sebelum build"; exit 1; }
           export LTO=thin
           export BUILD_CONFIG=${{ env.kernelDir }}/${{ env.kernelName }}/build.config.gki.aarch64
-          # Workspace runner selalu bersih: lewati 'make mrproper'. Saat mrproper, header UAPI belum ada,
-          # sehingga KSU_REQUIRE_PREINIT=1 membuat Kbuild FinaSU langsung berhenti.
-          # (khusus FinaSU) lewati mrproper
           [ "${{ github.event.inputs.rootType }}" = "finasu" ] && export SKIP_MRPROPER=1
 
           : > "$RUNNER_TEMP/build.log"
@@ -1679,7 +1656,6 @@ jobs:
           }
 
           if ! run_build "${KSU_ARGS[@]}"; then
-            # Cadangan otomatis: jika gagal hanya karena header UAPI preinit, ulangi tanpa KSU_REQUIRE_PREINIT.
             if grep -q 'UAPI headers missing' "$RUNNER_TEMP/build.log"; then
               echo "::warning::Header UAPI untuk preinit tidak tersedia, build diulang TANPA KSU_REQUIRE_PREINIT (preinit/initrc awal nonaktif, root dan modul tetap jalan)"
               RETRY_ARGS=()
@@ -1898,7 +1874,6 @@ jobs:
           if [ "$IN_SOURCE" = "both" ]; then SOURCES="google clo"; else SOURCES="$IN_SOURCE"; fi
           case "$IN_VARIANT" in both) VARIANTS="noksu ksu" ;; *) VARIANTS="$IN_VARIANT" ;; esac
 
-          # download-artifact: jika hanya 1 artifact yang cocok, isinya langsung ke parts/ (tanpa subfolder)
           if [ -f parts/Image ]; then
             D="parts/kernel-$SOURCES-$VARIANTS"
             mkdir -p "$D"
@@ -1919,7 +1894,6 @@ jobs:
           git -C AnyKernel3 checkout -q FETCH_HEAD
           find AnyKernel3 -type f -size +5M -not -path '*/.git/*' -print -delete
 
-          # Salin semua Image; kalau satu saja hilang, zip tidak dibuat
           KSU_HASH=""; KSU_TAG=""; SUSFS="no"; BBR3="no"
           for s in $SOURCES; do
             for v in $VARIANTS; do
@@ -1947,13 +1921,10 @@ jobs:
           sed -i '/^device\.name[0-9]*=/d' AnyKernel3/anykernel.sh
           sed -i 's/^do\.devicecheck=.*/do.devicecheck=1\ndevice.name1=sapphire\ndevice.name2=sapphiren/' AnyKernel3/anykernel.sh
 
-          # Hanya izinkan flash di Android 16-17
           sed -i 's/^supported\.versions=.*/supported.versions=16 - 17/' AnyKernel3/anykernel.sh
           grep -qx 'supported.versions=16 - 17' AnyKernel3/anykernel.sh || { echo "❌ supported.versions tidak ditemukan"; exit 1; }
 
-          # Menu pilihan saat flash (mengganti menu bawaan AnyKernel3)
           cat > AnyKernel3/choose_kernel.sh << 'EOS'
-          # Hanya hitung tombol DITEKAN (DOWN), supaya lepas tombol tidak memilih menu berikutnya
           ask_key() {
             KEY=""
             while [ -z "$KEY" ]; do
@@ -1990,7 +1961,6 @@ jobs:
           rm -f "$AKHOME"/Image.*.*
           EOS
 
-          # Buang blok pemilihan bawaan AnyKernel3; gagal kalau penandanya berubah
           AK=AnyKernel3/anykernel.sh
           grep -q '^# Kernel selection function' "$AK" && grep -q '^# boot install' "$AK" \
             || { echo "❌ Struktur anykernel.sh berubah, menu tidak bisa dipasang"; exit 1; }
@@ -2010,7 +1980,6 @@ jobs:
           cat ak.tmp > "$AK"; rm -f ak.tmp
           sh -n "$AK"
 
-          # Kredit: hanya source yang benar-benar ada di zip
           credit() { printf 'ui_print " - %s"\n' "$1" >> AnyKernel3/anykernel.sh; echo "- $1" >> AnyKernel3/CREDITS.txt; }
           echo "$NAME Kernel - Redmi Note 13 4G (sapphire, sapphiren)" > AnyKernel3/CREDITS.txt
           printf 'ui_print " "\nui_print "%s Kernel"\nui_print "Credits:"\n' "$NAME" >> AnyKernel3/anykernel.sh
