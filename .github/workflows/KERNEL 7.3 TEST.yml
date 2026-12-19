@@ -329,7 +329,11 @@ jobs:
             case "$PROVIDER" in
               greenforce)
                 CREDIT_LABEL="Greenforce / Cirrus Clang"
-                DEFAULT_URL=$(resolve_newest_asset "greenforce-project/greenforce_clang" 'gf-clang-[0-9]+-[0-9]{8}\.tar\.(gz|zst|xz)$')
+                DEFAULT_URL=$(resolve_newest_asset "greenforce-project/greenforce_clang" 'gf-clang-[0-9]+(\.[0-9]+)*-[0-9]{8}\.tar\.(gz|zst|xz)$')
+                if [ -z "$DEFAULT_URL" ]; then
+                  echo "⚠️ Auto-resolve Greenforce gagal, pakai URL cadangan"
+                  DEFAULT_URL="https://github.com/greenforce-project/greenforce_clang/releases/download/20261107/gf-clang-24.0.0-20261107.tar.gz"
+                fi
                 ;;
               neutron)
                 CREDIT_LABEL="Neutron Clang"
@@ -813,7 +817,7 @@ jobs:
           echo "ZIP_NAME=$ZIP_NAME" >> "$GITHUB_ENV"
 
       - name: "📤 Upload zip"
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ env.ZIP_NAME }}
           path: ${{ env.ZIP_PATH }}
@@ -821,7 +825,7 @@ jobs:
 
       - name: "📤 Upload log build"
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-log-${{ matrix.variant }}
           path: |
