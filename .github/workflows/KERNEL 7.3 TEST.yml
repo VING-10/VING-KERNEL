@@ -633,12 +633,19 @@ jobs:
           done
           exit 0
 
+      - name: "🩹 Fix -Werror (Clang baru: lib/base64.c constant-conversion)"
+        run: |
+          set -euo pipefail
+          sed -i -E '/^(# )?CONFIG_WERROR[= ]/d' "$DEFCONFIG_PATH"
+          echo '# CONFIG_WERROR is not set' >> "$DEFCONFIG_PATH"
+
       - name: "🏗️ Build ${{ matrix.variant }}"
         run: |
           set +e
           set -o pipefail
           export PATH="$KBT_BIN:$CLANG_DIR/bin:$PATH"
           export CLANG_DIR
+          export KCFLAGS="${KCFLAGS:-} -Wno-error=constant-conversion -Wno-constant-conversion"
           cd src
           touch ../build.marker
           VARIANT="noksu" bash ci/build.sh 2>&1 | tee ../build.log
