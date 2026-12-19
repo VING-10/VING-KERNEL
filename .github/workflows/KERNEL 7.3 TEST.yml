@@ -476,8 +476,16 @@ jobs:
           # Pasang symlink seperti ci/build.sh milik repo (varian sukisu)
           ln -sfn "../${KSU_DIR}" drivers/kernelsu
 
-          sed -i -E '/^(# )?CONFIG_(KSU|KSU_DEBUG|KPROBES|HAVE_KPROBES|KPROBE_EVENTS|OVERLAY_FS)[= ]/d' "$DEFCONFIG_PATH"
-          printf '%s\n' CONFIG_KSU=y "# CONFIG_KSU_DEBUG is not set" CONFIG_OVERLAY_FS=y >> "$DEFCONFIG_PATH"
+          sed -i -E '/^(# )?CONFIG_(KSU|KSU_DEBUG|KPROBES|HAVE_KPROBES|KPROBE_EVENTS|KALLSYMS|OVERLAY_FS|MODULES)[= ]/d' "$DEFCONFIG_PATH"
+          # FIX: dependensi Kconfig KernelSU-Next selalu dipasang (dulu KPROBES dihapus
+          # lalu hanya dipasang di jalur fallback, sehingga CONFIG_KSU dibuang olddefconfig)
+          printf '%s\n' CONFIG_KSU=y "# CONFIG_KSU_DEBUG is not set" CONFIG_OVERLAY_FS=y \
+            CONFIG_KPROBES=y CONFIG_HAVE_KPROBES=y CONFIG_KPROBE_EVENTS=y CONFIG_KALLSYMS=y CONFIG_MODULES=y >> "$DEFCONFIG_PATH"
+
+          # Pastikan Kconfig & Makefile benar-benar memuat kernelsu (setup.sh bisa gagal diam-diam)
+          [ -e drivers/kernelsu ] || ln -sfn "../${KSU_DIR}" drivers/kernelsu
+          grep -q 'kernelsu' drivers/Kconfig  || sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          grep -q 'kernelsu' drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
 
           # Hook-up: pakai patch resmi milik repo Angel (sama seperti varian sukisu),
           # supaya hook syscall + Kconfig/Makefile terpasang persis seperti yang sudah teruji.
@@ -491,7 +499,7 @@ jobs:
             echo "⚠️ Patch hook-up repo tidak ada, pakai fallback kprobes"
             echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
             grep -q "kernelsu" drivers/Kconfig || sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
-            printf '%s\n' CONFIG_KPROBES=y CONFIG_HAVE_KPROBES=y CONFIG_KPROBE_EVENTS=y >> "$DEFCONFIG_PATH"
+            true
           fi
 
       - name: "🔧 Add BBG (Baseband-guard)"
@@ -703,13 +711,34 @@ jobs:
             exit "$RC"
           fi
 
+      - name: "🧪 Diagnosa KSU"
+        if: ${{ always() && matrix.variant == 'ksu_next' }}
+        run: |
+          set +e
+          echo "=== .config (KSU & dependensi) ==="
+          for c in $(find src -name .config -newer build.marker 2>/dev/null); do
+            echo "--- $c"
+            grep -nE "CONFIG_(KSU|KPROBES|HAVE_KPROBES|KPROBE_EVENTS|KALLSYMS|OVERLAY_FS|MODULES)[= ]" "$c" || echo "(tidak ada)"
+          done
+          echo "=== defconfig ==="
+          grep -nE "CONFIG_(KSU|KPROBES|OVERLAY_FS)" "$DEFCONFIG_PATH"
+          echo "=== drivers/Makefile & Kconfig ==="
+          grep -n "kernelsu" src/kernel/drivers/Makefile src/kernel/drivers/Kconfig || echo "(belum memuat kernelsu)"
+          ls -la src/kernel/drivers/kernelsu 2>&1 | head -n 3
+          echo "=== varian di ci/build.sh ==="
+          grep -nE "VARIANT|KSU" src/ci/build.sh | head -n 40
+          echo "=== build.log (KSU) ==="
+          grep -n -i "ksu\|kernelsu" build.log | head -n 30
+          exit 0
+
       - name: "🔎 Cek root benar-benar ikut terbuild"
         if: ${{ matrix.variant == 'ksu_next' }}
         run: |
           set -e
           CFGS=$(find src -name .config -newer build.marker 2>/dev/null || true)
           [ -n "$CFGS" ] || { echo "❌ .config tidak ditemukan"; exit 1; }
-          echo "$CFGS" | xargs grep -l '^CONFIG_KSU=y' >/dev/null 2>&1 || { echo "❌ CONFIG_KSU=y tidak aktif (dependensi Kconfig tidak terpenuhi?)"; exit 1; }
+          echo "$CFGS" | xargs grep -l '^CONFIG_KSU=y' >/dev/null 2>&1 || { echo "❌ CONFIG_KSU=y tidak aktif (lihat step Diagnosa KSU)"; exit 1; }
+          echo "✅ CONFIG_KSU=y aktif"
 
       - name: "🔎 Cek TCP & fitur tambahan"
         run: |
