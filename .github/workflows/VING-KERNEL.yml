@@ -1,4 +1,4 @@
-# =====================================================================
+concurrency: # =====================================================================
 # VING Kernel Builder (Gabungan) - Redmi Note 13 4G (sapphire), GKI 5.15
 #
 #  Pilih SOURCE : google (GKI polos) | clo (GKI + CLO) | both (google + clo,
@@ -1599,6 +1599,15 @@ jobs:
             esac
           fi
 
+      - name: "🧹 Hapus suffix -dirty"
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        run: |
+          set -euo pipefail
+          F=scripts/setlocalversion
+          sed -i 's/-maybe-dirty//g; s/-dirty//g' "$F"
+          sh -n "$F" || { echo "❌ setlocalversion rusak setelah diedit"; exit 1; }
+          echo "✔ -dirty dihapus dari setlocalversion"
+
       - name: "🔍 Cek KERNELRELEASE (deteksi dini)"
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         run: |
@@ -1707,6 +1716,9 @@ jobs:
           }
 
           test -f out/dist/Image || fail "Image tidak ditemukan"
+          if strings out/dist/Image | grep -m1 'Linux version 5\.15' | grep -qi 'dirty'; then
+            fail "String kernel masih mengandung 'dirty'"
+          fi
 
           EXPECT=$(prebuilts/clang/host/linux-x86/clang-r450784e/bin/clang --version | grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+')
           GOT=$(strings out/dist/Image | grep -E 'Linux version 5\.15|clang version' | head -n5 || true)
