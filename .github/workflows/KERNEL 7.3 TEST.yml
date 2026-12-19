@@ -231,7 +231,8 @@ jobs:
 
           [ -f ci/build.sh ] || { echo "❌ ci/build.sh tidak ada"; exit 1; }
           [ -f kernel/Makefile ] || { echo "❌ kernel/Makefile tidak ada"; exit 1; }
-          DEFCONFIG=$(find kernel/arch/arm64/configs -name 'sapphire_defconfig' | head -n1 || true)
+          DEFCONFIG=$(find kernel/arch/arm64/configs -path '*/vendor/sapphire_defconfig' | head -n1 || true)
+          [ -n "$DEFCONFIG" ] || DEFCONFIG=$(find kernel/arch/arm64/configs -name 'sapphire_defconfig' | head -n1 || true)
           [ -n "$DEFCONFIG" ] || { echo "❌ sapphire_defconfig tidak ditemukan"; exit 1; }
           echo "KDIR=$(pwd)/kernel" >> "$GITHUB_ENV"
           echo "DEFCONFIG_PATH=$(pwd)/$DEFCONFIG" >> "$GITHUB_ENV"
@@ -453,14 +454,26 @@ jobs:
           done
           [ -n "$KSU_DIR" ] || { echo "❌ Kconfig KernelSU-Next tidak ditemukan"; exit 1; }
 
-          if [ ! -e drivers/kernelsu ]; then
-            ln -sfn "../${KSU_DIR}" drivers/kernelsu
-          fi
-          grep -q "kernelsu" drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
-          grep -q "kernelsu" drivers/Kconfig || sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          # Pasang symlink seperti ci/build.sh milik repo (varian sukisu)
+          ln -sfn "../${KSU_DIR}" drivers/kernelsu
 
-          sed -i -E '/^(# )?CONFIG_(KSU|KPROBES|HAVE_KPROBES|KPROBE_EVENTS|OVERLAY_FS)[= ]/d' "$DEFCONFIG_PATH"
-          printf '%s\n' CONFIG_KSU=y CONFIG_KPROBES=y CONFIG_HAVE_KPROBES=y CONFIG_KPROBE_EVENTS=y CONFIG_OVERLAY_FS=y >> "$DEFCONFIG_PATH"
+          sed -i -E '/^(# )?CONFIG_(KSU|KSU_DEBUG|KPROBES|HAVE_KPROBES|KPROBE_EVENTS|OVERLAY_FS)[= ]/d' "$DEFCONFIG_PATH"
+          printf '%s\n' CONFIG_KSU=y "# CONFIG_KSU_DEBUG is not set" CONFIG_OVERLAY_FS=y >> "$DEFCONFIG_PATH"
+
+          # Hook-up: pakai patch resmi milik repo Angel (sama seperti varian sukisu),
+          # supaya hook syscall + Kconfig/Makefile terpasang persis seperti yang sudah teruji.
+          HOOK_PATCH="$KDIR/../ci/patches/kernel-hook-up-KernelSU.patch"
+          if grep -q kernelsu drivers/Makefile; then
+            echo "ℹ️ drivers/Makefile sudah memuat kernelsu, patch hook-up dilewati"
+          elif [ -f "$HOOK_PATCH" ]; then
+            patch -p1 --forward < "$HOOK_PATCH"
+            echo "✅ Patch hook-up repo diterapkan"
+          else
+            echo "⚠️ Patch hook-up repo tidak ada, pakai fallback kprobes"
+            echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
+            grep -q "kernelsu" drivers/Kconfig || sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+            printf '%s\n' CONFIG_KPROBES=y CONFIG_HAVE_KPROBES=y CONFIG_KPROBE_EVENTS=y >> "$DEFCONFIG_PATH"
+          fi
 
       - name: "🔧 Add BBG (Baseband-guard)"
         if: ${{ github.event.inputs.useBbg == 'yes' }}
