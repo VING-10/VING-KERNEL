@@ -3,42 +3,29 @@
 #
 #  Source : Angelpro09xd/FirstKernel-4-Sapphire (branch FirstKernel-7.3)
 #           Linux 7.3 (ACK android18-7.3). BUKAN GKI 5.15.
-#  Build  : memanggil ci/build.sh milik repo (kernel + modul vendor +
-#           zip AnyKernel3), lalu zip-nya diberi nama dan kredit sendiri.
-#  Root   : bakasu = BakaSU + SUSFS (DIPAKSA, tanpa fallback)
-#           sukisu = diintegrasi oleh ci/build.sh milik repo
-#           noksu  = tanpa root
-#           both   = dua job: noksu + bakasu
+#
+#  VARIAN (menu "variant" saat Run workflow):
+#   noksu     = tanpa root. Jalur yang diuji pembuat repo. COBA INI DULU.
+#   bakasu_tp = BakaSU mode Tracepoint, TANPA SUSFS. Tidak menyentuh source
+#               kernel; BakaSU punya perbaikan khusus 7.3+. Coba ini kedua.
+#   bakasu    = BakaSU + SUSFS (EKSPERIMEN: susfs4ksu belum punya cabang
+#               resmi untuk 7.3, patch 6.12 dipaksa masuk lewat fix_rej.py).
+#   sukisu    = SukiSU-Ultra, diintegrasi oleh ci/build.sh milik repo.
+#   both      = noksu + bakasu_tp (dua job)
+#   all       = noksu + bakasu_tp + bakasu (tiga job)
+#
+#  FIX v7:
+#   - Pilihan varian baru: bakasu_tp (tanpa SUSFS), both = noksu+bakasu_tp,
+#     all = ketiganya. Default menu sekarang noksu.
+#   - Cek hasil build menyesuaikan varian (SUSFS hanya dicek di bakasu).
 #
 #  FIX v6:
-#   - fix_rej.py: hook faccessat SUSFS untuk Linux 7.3. Di 7.3 do_faccessat
-#     memakai CLASS(filename_uflags, name) + filename_lookup(), tidak ada
-#     user_path_at() lagi. Hook dipasang sebelum filename_lookup() dengan
-#     &name, hunk "#endif" susulan dilewati supaya #if/#endif seimbang.
-#     (Penyebab gagal: "fs/open.c hunk 2: anchor konteks tidak ditemukan")
+#   - fix_rej.py: hook faccessat SUSFS untuk Linux 7.3 (CLASS(filename_uflags)
+#     + filename_lookup, tidak ada user_path_at lagi); #endif susulan dilewati.
 #
-#  FIX v5:
-#   - fix_rej.py: penempatan hook fs/open.c (do_faccessat) diperbaiki;
-#     sebelumnya blok badan hook masuk di luar fungsi dan "#endif" dilewati
-#     (error: unterminated conditional directive di fs/open.c).
-#   - Cek keseimbangan #if/#endif setelah patch SUSFS (gagal cepat).
-#   - Catatan: branch susfs4ksu untuk 7.3 belum ada; yang dipakai
-#     gki-android16-6.12, jadi hunk lain bisa saja masih bermasalah.
-#
-#  FIX v4:
-#   - Step baru "Fix ld.lld": buang flag -split-machine-functions yang
-#     tidak dikenal ld.lld (error saat link vdso.so.dbg), dan matikan
-#     AUTOFDO_CLANG / PROPELLER_CLANG kalau simbolnya ada.
-#
-#  FIX v3:
-#   - pahole dibuild dari source (kernel-build-tools tidak punya pahole,
-#     pahole apt 1.25 gagal di langkah BTF -> kalau build gagal, berhenti)
-#   - SUSFS wajib untuk varian bakasu, tidak ada fallback diam-diam
-#   - BakaSU wajib: gagal patch/clone/config = build berhenti
-#   - TCP BBRv3 (forward-port CachyOS 7.3/bbr3) atau BBR v1, + Westwood+
-#   - BBG (Baseband-guard), tick rate, optimasi compiler
-#   - Governor reflex/vorpal TIDAK dipindah (patch khusus GKI 5.10/5.15)
-#   - Fallback fix_rej.py ditambah untuk fs/stat.c (ksu_handle_vfs_fstat)
+#  FIX v5: penempatan hook fs/open.c, cek keseimbangan #if/#endif SUSFS.
+#  FIX v4: buang -split-machine-functions, matikan AUTOFDO/PROPELLER_CLANG.
+#  FIX v3: pahole dari source, BBRv3 (CachyOS 7.3/bbr3), BBG, tick, optimasi.
 # =====================================================================
 name: "HiiHuu FirstKernel 7.3 Builder (sapphire)"
 
@@ -56,15 +43,17 @@ on:
         type: string
         default: "FirstKernel-7.3"
       variant:
-        description: "Varian: bakasu (BakaSU+SUSFS) | noksu | sukisu (dari repo) | both (= noksu + bakasu)"
+        description: "Varian: noksu (coba dulu) | bakasu_tp (BakaSU tanpa SUSFS) | bakasu (BakaSU+SUSFS eksperimen) | sukisu | both (noksu+bakasu_tp) | all (semua)"
         required: true
         type: choice
-        default: "bakasu"
+        default: "noksu"
         options:
-          - "bakasu"
           - "noksu"
+          - "bakasu_tp"
+          - "bakasu"
           - "sukisu"
           - "both"
+          - "all"
       kernelName:
         description: "Nama kernel (dipakai di nama zip dan installer)"
         required: true
@@ -81,7 +70,7 @@ on:
         type: string
         default: ""
       susfsBranch:
-        description: "Branch susfs4ksu (kosong = coba otomatis gki-android18-7.3, gki-android17-6.18, gki-android16-6.12)"
+        description: "Branch susfs4ksu, hanya varian bakasu (kosong = coba otomatis gki-android18-7.3, gki-android17-6.18, gki-android16-6.12)"
         required: false
         type: string
         default: ""
@@ -134,7 +123,7 @@ on:
         description: "Kernel tick rate (Hz)"
         required: false
         type: choice
-        default: "300Hz"
+        default: "250Hz"
         options:
           - "default"
           - "100Hz"
@@ -189,7 +178,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: ${{ fromJSON(github.event.inputs.variant == 'both' && '["noksu","bakasu"]' || format('["{0}"]', github.event.inputs.variant)) }}
+        variant: ${{ fromJSON(github.event.inputs.variant == 'both' && '["noksu","bakasu_tp"]' || github.event.inputs.variant == 'all' && '["noksu","bakasu_tp","bakasu"]' || format('["{0}"]', github.event.inputs.variant)) }}
     env:
       VARIANT: ${{ matrix.variant }}
       IN_NAME: ${{ github.event.inputs.kernelName }}
@@ -640,6 +629,7 @@ jobs:
           pahole --version || true
 
       - name: "🧩 Siapkan alat patch (fix_rej.py)"
+        if: ${{ matrix.variant == 'bakasu' || github.event.inputs.bbrVersion == 'bbr3' }}
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/fix_rej.py" << 'PY'
@@ -882,7 +872,7 @@ jobs:
           python3 -c "import ast,sys;ast.parse(open(sys.argv[1]).read())" "$RUNNER_TEMP/fix_rej.py"
           echo "✔ fix_rej.py siap"
 
-      - name: "🧬 Apply SUSFS - BakaSU (WAJIB)"
+      - name: "🧬 Apply SUSFS - BakaSU (eksperimen)"
         if: ${{ matrix.variant == 'bakasu' }}
         run: |
           set -euo pipefail
@@ -981,17 +971,18 @@ jobs:
           python3 -c "import ast,sys;ast.parse(open(sys.argv[1]).read())" "$RUNNER_TEMP/fix_rej.py"
           bash -n "$RUNNER_TEMP/susfs_apply.sh"
 
-          # SUSFS dipaksa: kalau gagal, build berhenti (tanpa fallback)
+          # Varian bakasu memang butuh SUSFS: kalau gagal, build berhenti
           if bash "$RUNNER_TEMP/susfs_apply.sh"; then
             echo "SUSFS_ON=yes" >> "$GITHUB_ENV"
             echo "✔ SUSFS terpasang"
           else
-            echo "❌ Patch SUSFS gagal. Build dihentikan (SUSFS wajib). Lihat artifact susfs-report.txt"
+            echo "❌ Patch SUSFS gagal. Build dihentikan. Lihat artifact susfs-report.txt"
+            echo "   Saran: pakai varian bakasu_tp (BakaSU tanpa SUSFS) atau noksu."
             exit 1
           fi
 
-      - name: "🛡️ Add BakaSU (root = bakasu)"
-        if: ${{ matrix.variant == 'bakasu' }}
+      - name: "🛡️ Add BakaSU (bakasu / bakasu_tp)"
+        if: ${{ matrix.variant == 'bakasu' || matrix.variant == 'bakasu_tp' }}
         run: |
           set -euo pipefail
           cd "$KDIR"
@@ -1025,25 +1016,37 @@ jobs:
           test -f drivers/kernelsu/Kconfig || { echo "❌ Symlink kernelsu rusak"; exit 1; }
 
           sed -i '/^CONFIG_KSU\(=\|_\)/d;/^# CONFIG_KSU\(=\|_\)/d' "$DEFCONFIG_PATH"
-          if grep -qi 'priority' include/linux/susfs*.h; then
-            PRIO="CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y"
+
+          if [ "$VARIANT" = "bakasu" ]; then
+            if grep -qi 'priority' include/linux/susfs*.h; then
+              PRIO="CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y"
+            else
+              PRIO="# CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER is not set"
+            fi
+            printf '%s\n' \
+              CONFIG_KSU=y \
+              CONFIG_KSU_SUSFS=y \
+              CONFIG_KSU_SUSFS_SUS_PATH=y \
+              CONFIG_KSU_SUSFS_SUS_MOUNT=y \
+              CONFIG_KSU_SUSFS_SUS_KSTAT=y \
+              CONFIG_KSU_SUSFS_SPOOF_UNAME=y \
+              CONFIG_KSU_SUSFS_ENABLE_LOG=y \
+              CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y \
+              CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y \
+              CONFIG_KSU_SUSFS_OPEN_REDIRECT=y \
+              CONFIG_KSU_SUSFS_SUS_MAP=y \
+              "$PRIO" \
+              >> "$DEFCONFIG_PATH"
           else
-            PRIO="# CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER is not set"
+            # bakasu_tp: Tracepoint Syscall Redirect, tanpa SUSFS dan tanpa patch source kernel
+            printf '%s\n' \
+              CONFIG_KSU=y \
+              CONFIG_KSU_TRACEPOINT_HOOK=y \
+              '# CONFIG_KSU_MANUAL_HOOK is not set' \
+              '# CONFIG_KSU_SUSFS is not set' \
+              '# CONFIG_KSU_DEBUG is not set' \
+              >> "$DEFCONFIG_PATH"
           fi
-          printf '%s\n' \
-            CONFIG_KSU=y \
-            CONFIG_KSU_SUSFS=y \
-            CONFIG_KSU_SUSFS_SUS_PATH=y \
-            CONFIG_KSU_SUSFS_SUS_MOUNT=y \
-            CONFIG_KSU_SUSFS_SUS_KSTAT=y \
-            CONFIG_KSU_SUSFS_SPOOF_UNAME=y \
-            CONFIG_KSU_SUSFS_ENABLE_LOG=y \
-            CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y \
-            CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y \
-            CONFIG_KSU_SUSFS_OPEN_REDIRECT=y \
-            CONFIG_KSU_SUSFS_SUS_MAP=y \
-            "$PRIO" \
-            >> "$DEFCONFIG_PATH"
 
           echo "KSU_HASH=$KSU_HASH" >> "$GITHUB_ENV"
           echo "KSU_REPO_USED=$KSU_REPO" >> "$GITHUB_ENV"
@@ -1269,9 +1272,12 @@ jobs:
       - name: "🏗️ Build ${{ matrix.variant }}"
         run: |
           set -o pipefail
-          # bakasu diintegrasi workflow ini, jadi ci/build.sh dijalankan
-          # sebagai noksu supaya tidak memasang SukiSU.
-          if [ "$VARIANT" = "bakasu" ]; then BUILD_VARIANT=noksu; else BUILD_VARIANT="$VARIANT"; fi
+          # bakasu / bakasu_tp diintegrasi workflow ini, jadi ci/build.sh
+          # dijalankan sebagai noksu supaya tidak memasang SukiSU.
+          case "$VARIANT" in
+            bakasu|bakasu_tp) BUILD_VARIANT=noksu ;;
+            *)                BUILD_VARIANT="$VARIANT" ;;
+          esac
           echo "ci/build.sh VARIANT=$BUILD_VARIANT"
           # kernel-build-tools paling depan di PATH (README repo), lalu clang.
           export PATH="$KBT_BIN:$CLANG_DIR/bin:$PATH"
@@ -1281,7 +1287,7 @@ jobs:
           VARIANT="$BUILD_VARIANT" bash ci/build.sh 2>&1 | tee ../build.log
 
       - name: "🔎 Cek root benar-benar ikut terbuild"
-        if: ${{ matrix.variant == 'bakasu' }}
+        if: ${{ matrix.variant == 'bakasu' || matrix.variant == 'bakasu_tp' }}
         run: |
           set -e
           CFGS=$(find src -name .config -newer build.marker 2>/dev/null || true)
@@ -1296,11 +1302,20 @@ jobs:
             exit 1
           fi
           echo "✔ CONFIG_KSU=y ada di config hasil build"
-          if echo "$CFGS" | xargs grep -h '^CONFIG_KSU_SUSFS=y' | head -n1 | grep -q .; then
-            echo "✔ CONFIG_KSU_SUSFS=y ada di config hasil build"
+          if [ "$VARIANT" = "bakasu" ]; then
+            if echo "$CFGS" | xargs grep -h '^CONFIG_KSU_SUSFS=y' | head -n1 | grep -q .; then
+              echo "✔ CONFIG_KSU_SUSFS=y ada di config hasil build"
+            else
+              echo "❌ CONFIG_KSU_SUSFS=y TIDAK ada di .config hasil build (varian bakasu butuh SUSFS)."
+              exit 1
+            fi
           else
-            echo "❌ CONFIG_KSU_SUSFS=y TIDAK ada di .config hasil build (SUSFS wajib)."
-            exit 1
+            if echo "$CFGS" | xargs grep -h '^CONFIG_KSU_TRACEPOINT_HOOK=y' | head -n1 | grep -q .; then
+              echo "✔ CONFIG_KSU_TRACEPOINT_HOOK=y ada di config hasil build"
+            else
+              echo "❌ CONFIG_KSU_TRACEPOINT_HOOK=y TIDAK ada di .config hasil build (varian bakasu_tp)."
+              exit 1
+            fi
           fi
 
       - name: "🔎 Cek TCP congestion ikut terbuild"
@@ -1375,10 +1390,12 @@ jobs:
           set -e
           BUILD_TIME=$(date +%Y%m%d-%H%M)
           case "$VARIANT" in
-            bakasu) ROOT_LABEL="BakaSU" ;;
-            sukisu) ROOT_LABEL="SukiSU" ;;
-            *)      ROOT_LABEL="NoKSU" ;;
+            bakasu|bakasu_tp) ROOT_LABEL="BakaSU" ;;
+            sukisu)           ROOT_LABEL="SukiSU" ;;
+            *)                ROOT_LABEL="NoKSU" ;;
           esac
+          MODE_TAG=""
+          [ "$VARIANT" = "bakasu_tp" ] && MODE_TAG="_TP"
           SUSFS_TAG=""
           [ "${SUSFS_ON:-no}" = "yes" ] && SUSFS_TAG="_SUSFS"
           TCP_TAG=""
@@ -1437,7 +1454,7 @@ jobs:
             echo "- Google (AOSP): Android Common Kernel android18-7.3"
             echo "- Linux kernel developers"
             echo "- osm0sis: AnyKernel3"
-            [ "$VARIANT" = "bakasu" ] && echo "- Baka-SU: BakaSU (root)"
+            case "$VARIANT" in bakasu|bakasu_tp) echo "- Baka-SU: BakaSU (root)" ;; esac
             [ "$VARIANT" = "sukisu" ] && echo "- SukiSU-Ultra developers: root"
             [ "${SUSFS_ON:-no}" = "yes" ] && echo "- simonpunk: SUSFS"
             [ "$IN_BBR" = "bbr3" ] && echo "- Google (google/bbr): TCP BBRv3"
@@ -1449,7 +1466,8 @@ jobs:
             echo
             echo "Source : $IN_REPO (branch: $IN_BRANCH, commit: $SRC_COMMIT)"
             echo "Clang  : ${CLANG_CREDIT_DETAIL:-?}"
-            [ "$VARIANT" = "bakasu" ] && echo "BakaSU : ${KSU_REPO_USED:-?}@${IN_KSU_REF:-main} (${KSU_HASH:-?})"
+            case "$VARIANT" in bakasu|bakasu_tp) echo "BakaSU : ${KSU_REPO_USED:-?}@${IN_KSU_REF:-main} (${KSU_HASH:-?})" ;; esac
+            [ "$VARIANT" = "bakasu_tp" ] && echo "Hook   : Tracepoint Syscall Redirect (tanpa SUSFS)"
             [ "${SUSFS_ON:-no}" = "yes" ] && echo "SUSFS  : https://gitlab.com/simonpunk/susfs4ksu (branch: ${SUSFS_BRANCH_USED:-?})"
             [ "$IN_BBG" = "yes" ] && echo "Baseband-guard: https://github.com/vc-teahouse/Baseband-guard"
             [ "$IN_BBR" = "bbr3" ] && echo "BBRv3: https://github.com/google/bbr (forward-port: https://github.com/CachyOS/linux branch 7.3/bbr3)"
@@ -1458,7 +1476,7 @@ jobs:
             echo "License: GPLv2"
           } > CREDITS.txt
 
-          ZIP_NAME="${IN_NAME}-Kernel_7.3_${ROOT_LABEL}${SUSFS_TAG}${TCP_TAG}_${SRC_COMMIT}_${BUILD_TIME}.zip"
+          ZIP_NAME="${IN_NAME}-Kernel_7.3_${ROOT_LABEL}${MODE_TAG}${SUSFS_TAG}${TCP_TAG}_${SRC_COMMIT}_${BUILD_TIME}.zip"
           zip -r9 "../$ZIP_NAME" . -x '.git/*'
           cd ..
           echo "ZIP_PATH=$(pwd)/$ZIP_NAME" >> "$GITHUB_ENV"
@@ -1472,7 +1490,8 @@ jobs:
             echo "- Varian: ${VARIANT}"
             echo "- Clang: ${CLANG_CREDIT_DETAIL:-?}"
             echo "- ${CLANG_VERSION:-}"
-            [ "$VARIANT" = "bakasu" ] && echo "- BakaSU: ${KSU_REPO_USED:-?} (${KSU_HASH:-?})"
+            case "$VARIANT" in bakasu|bakasu_tp) echo "- BakaSU: ${KSU_REPO_USED:-?} (${KSU_HASH:-?})" ;; esac
+            [ "$VARIANT" = "bakasu_tp" ] && echo "- Hook: Tracepoint Syscall Redirect (tanpa SUSFS)"
             [ "${SUSFS_ON:-no}" = "yes" ] && echo "- SUSFS branch: ${SUSFS_BRANCH_USED:-?}"
             echo "- BBG=${IN_BBG}, tick=${IN_TICK}, opt=${IN_OPT}"
             echo "- TCP: BBR=${IN_BBR}, Westwood=${IN_WESTWOOD}, default=${TCP_DEFAULT:-bawaan kernel}"
