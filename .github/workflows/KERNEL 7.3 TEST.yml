@@ -12,6 +12,9 @@
 #           both   (dua job: noksu + bakasu)
 #  Clang  : aosp | greenforce | neutron | zyc | weebx | slimllvm | URL sendiri
 #
+#  FIX v2: anchor hunk SUSFS (kallsyms/link-vmlinux 7.3 tanpa absolute-percpu),
+#          urutan SUSFS -> BakaSU, fallback otomatis ke tracepoint kalau SUSFS
+#          gagal, cek tool build, bug exit code langkah "Cek root".
 #  CATATAN PENTING (belum pernah dijalankan):
 #   - ci/build.sh belum dibaca langsung; dipanggil sesuai README repo
 #     (VARIANT=sukisu / VARIANT=noksu).
@@ -62,6 +65,14 @@ on:
         default: ""
       useSusfs:
         description: "SUSFS di varian bakasu (yes = patch SUSFS inline hook, no = hook tracepoint/kprobes)"
+        required: true
+        type: choice
+        default: "yes"
+        options:
+          - "yes"
+          - "no"
+      susfsFallback:
+        description: "Kalau patch SUSFS gagal: yes = lanjut build BakaSU tanpa SUSFS (tracepoint), no = berhenti"
         required: true
         type: choice
         default: "yes"
@@ -140,6 +151,7 @@ jobs:
       IN_KSU_REF: ${{ github.event.inputs.ksuRef }}
       IN_SUSFS: ${{ github.event.inputs.useSusfs }}
       IN_SUSFS_BRANCH: ${{ github.event.inputs.susfsBranch }}
+      IN_FALLBACK: ${{ github.event.inputs.susfsFallback }}
       IN_TOOLS_REPO: ${{ github.event.inputs.buildToolsRepo }}
       IN_TOOLS_REF: ${{ github.event.inputs.buildToolsRef }}
       IN_REPACK: ${{ github.event.inputs.repackZip }}
@@ -472,6 +484,266 @@ jobs:
           echo "KBT_BIN=$KBT_BIN" >> "$GITHUB_ENV"
           ls "$KBT_BIN" | head -30
 
+      - name: "🧰 Cek tool yang dibutuhkan ci/build.sh"
+        run: |
+          set -e
+          export PATH="$KBT_BIN:$CLANG_DIR/bin:$PATH"
+          for t in mkfs.erofs depmod; do
+            command -v "$t" >/dev/null 2>&1 && continue
+            echo "⚠️ $t tidak ada di PATH, mencoba apt"
+            sudo apt-get update -qq || true
+            case "$t" in mkfs.erofs) sudo apt-get install -y erofs-utils ;; depmod) sudo apt-get install -y kmod ;; esac
+          done
+          MISS=0
+          for t in clang ld.lld pahole mkfs.erofs depmod lz4 python3 zip; do
+            if command -v "$t" >/dev/null 2>&1; then echo "✔ $t -> $(command -v "$t")"; else echo "❌ $t tidak ditemukan"; MISS=1; fi
+          done
+          [ "$MISS" = 0 ] || exit 1
+          pahole --version || true
+
+      - name: "🧬 Apply SUSFS - BakaSU"
+        if: ${{ matrix.variant == 'bakasu' && github.event.inputs.useSusfs == 'yes' }}
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/fix_rej.py" << 'PY'
+          import sys
+
+          def norm(s):
+              return ' '.join(s.split())
+
+          def meaningful(block):
+              return any(len(norm(x)) >= 8 for x in block)
+
+          def parse_rej(path):
+              text = open(path, encoding='utf-8', errors='surrogateescape').read().rstrip('\n')
+              hunks, cur = [], None
+              for raw in text.split('\n'):
+                  if raw.startswith('@@'):
+                      cur = []
+                      hunks.append(cur)
+                      continue
+                  if cur is None:
+                      continue
+                  if raw[:1] in (' ', '+', '-'):
+                      cur.append((raw[0], raw[1:]))
+                  elif raw.strip() == '':
+                      cur.append((' ', ''))
+              return hunks
+
+          def groups(h):
+              out, i = [], 0
+              while i < len(h):
+                  if h[i][0] == ' ':
+                      i += 1
+                      continue
+                  j = i
+                  while j < len(h) and h[j][0] != ' ':
+                      j += 1
+                  rem = [t for k, t in h[i:j] if k == '-']
+                  add = [t for k, t in h[i:j] if k == '+']
+                  pre, k = [], i - 1
+                  while k >= 0 and h[k][0] == ' ':
+                      pre.insert(0, h[k][1])
+                      k -= 1
+                  post, k = [], j
+                  while k < len(h) and h[k][0] == ' ':
+                      post.append(h[k][1])
+                      k += 1
+                  out.append((rem, add, pre, post))
+                  i = j
+              return out
+
+          def find_block(src, block):
+              n = len(block)
+              nb = [norm(x) for x in block]
+              ns = [norm(x) for x in src]
+              return [i for i in range(len(src) - n + 1) if ns[i:i + n] == nb]
+
+          def apply_group(src, g):
+              rem, add, pre, post = g
+              if rem:
+                  cands = find_block(src, rem)
+                  if not cands:
+                      if all('Usage:' in x for x in rem):
+                          return src, 'baris Usage tidak ditemukan, dilewati (kosmetik)'
+                      return None, 'baris yang dihapus tidak ditemukan di file'
+                  best, bs = [], -1
+                  for i in cands:
+                      s = 0
+                      for k, t in enumerate(reversed(pre)):
+                          idx = i - 1 - k
+                          if idx >= 0 and norm(src[idx]) == norm(t):
+                              s += 1
+                          else:
+                              break
+                      for k, t in enumerate(post):
+                          idx = i + len(rem) + k
+                          if idx < len(src) and norm(src[idx]) == norm(t):
+                              s += 1
+                          else:
+                              break
+                      if s > bs:
+                          bs, best = s, [i]
+                      elif s == bs:
+                          best.append(i)
+                  if len(best) != 1:
+                      return None, '%d kandidat sama baik untuk baris yang dihapus' % len(best)
+                  i = best[0]
+                  src[i:i + len(rem)] = add
+                  return src, 'ganti/hapus berdasarkan baris yang dihapus'
+              if add and meaningful(add) and find_block(src, add):
+                  return src, 'sudah ada, dilewati'
+              # anchor sebelum: jendela berurutan dari pre, terpanjang & terdekat dulu
+              n = len(pre)
+              for L in range(n, 0, -1):
+                  for e in range(n, L - 1, -1):
+                      a = pre[e - L:e]
+                      if not meaningful(a):
+                          continue
+                      c = find_block(src, a)
+                      if len(c) > 1 and post and e == n:
+                          npost = [norm(x) for x in post]
+                          c = [i for i in c if [norm(x) for x in src[i + L:i + L + len(post)]] == npost]
+                      if len(c) == 1:
+                          pos = c[0] + L
+                          src[pos:pos] = add
+                          return src, 'dipasang setelah anchor (%d baris konteks)' % L
+              # anchor sesudah
+              m = len(post)
+              for L in range(m, 0, -1):
+                  for b in range(0, m - L + 1):
+                      a = post[b:b + L]
+                      if not meaningful(a):
+                          continue
+                      c = find_block(src, a)
+                      if len(c) == 1:
+                          src[c[0]:c[0]] = add
+                          return src, 'dipasang sebelum anchor (%d baris konteks)' % L
+              return None, 'anchor konteks tidak ditemukan atau ambigu'
+
+          rc = 0
+          for rej in sys.argv[1:]:
+              target = rej[:-4]
+              src = open(target, encoding='utf-8', errors='surrogateescape').read().split('\n')
+              file_ok = True
+              for n, h in enumerate(parse_rej(rej), 1):
+                  for g in groups(h):
+                      res, msg = apply_group(src, g)
+                      if res is None:
+                          print('❌ %s hunk %d: %s' % (target, n, msg))
+                          for t in g[0][:4]:
+                              print('   - ' + t)
+                          for t in g[1][:4]:
+                              print('   + ' + t)
+                          file_ok = False
+                          rc = 1
+                          break
+                      print('✔ %s hunk %d: %s' % (target, n, msg))
+                  if not file_ok:
+                      break
+              if file_ok:
+                  open(target, 'w', encoding='utf-8', errors='surrogateescape').write('\n'.join(src))
+          sys.exit(rc)
+          PY
+          cat > "$RUNNER_TEMP/susfs_apply.sh" << 'SH'
+          set -euo pipefail
+          cd "$KDIR"
+          REPORT="$GITHUB_WORKSPACE/susfs-report.txt"
+          : > "$REPORT"
+
+          SUSFS_URL="https://gitlab.com/simonpunk/susfs4ksu.git"
+          if [ -n "${IN_SUSFS_BRANCH:-}" ]; then
+            CANDS="$IN_SUSFS_BRANCH"
+          else
+            CANDS="gki-android18-7.3 gki-android17-6.18 gki-android16-6.12"
+          fi
+
+          SUSFS_BRANCH=""
+          for b in $CANDS; do
+            if git ls-remote --exit-code --heads "$SUSFS_URL" "refs/heads/$b" >/dev/null 2>&1; then
+              SUSFS_BRANCH="$b"; break
+            fi
+            echo "ℹ️ susfs4ksu: branch $b tidak ada"
+          done
+          if [ -z "$SUSFS_BRANCH" ]; then
+            echo "❌ Tidak ada branch susfs4ksu yang cocok. Branch yang tersedia:"
+            git ls-remote --heads "$SUSFS_URL" | sed 's#.*refs/heads/##'
+            exit 1
+          fi
+          echo "✔ Memakai susfs4ksu branch: $SUSFS_BRANCH"
+          [ "$SUSFS_BRANCH" = "gki-android18-7.3" ] || echo "⚠️ Branch $SUSFS_BRANCH bukan untuk Linux 7.3; patch bisa gagal."
+
+          SRC="$RUNNER_TEMP/susfs4ksu"
+          rm -rf "$SRC"
+          git clone --depth=1 -b "$SUSFS_BRANCH" "$SUSFS_URL" "$SRC"
+          KP="$SRC/kernel_patches"
+          PATCH=$(ls "$KP"/50_add_susfs_in_*.patch 2>/dev/null | head -n1 || true)
+          [ -n "$PATCH" ] || { echo "❌ Patch 50_add_susfs_in_* tidak ada, isi $KP:"; ls "$KP"; exit 1; }
+          echo "✔ Patch: $PATCH"
+          [ -f "$KP/fs/susfs.c" ] || { echo "❌ $KP/fs/susfs.c tidak ada"; ls -R "$KP"; exit 1; }
+          ls "$KP"/include/linux/susfs*.h >/dev/null 2>&1 || { echo "❌ header susfs tidak ada"; exit 1; }
+          EXTRA=$(ls "$KP"/fs/*.c 2>/dev/null | grep -v '/susfs\.c$' || true)
+          [ -z "$EXTRA" ] || echo "⚠️ File .c tambahan di patch susfs (tidak ikut dikompilasi): $EXTRA"
+
+          find . \( -name '*.rej' -o -name '*.orig' \) -delete
+          set +e
+          patch -p1 -F2 -N --no-backup-if-mismatch < "$PATCH" > "$RUNNER_TEMP/patch.out" 2>&1
+          PRC=$?
+          set -e
+          tail -n 60 "$RUNNER_TEMP/patch.out"
+
+          REJS=$(find . -name '*.rej' | sort || true)
+          { echo "== susfs branch: $SUSFS_BRANCH (rc=$PRC) =="; cat "$RUNNER_TEMP/patch.out"; } >> "$REPORT"
+          if [ -n "$REJS" ]; then
+            echo "⚠️ Ada hunk yang ditolak. Mencoba penerapan berbasis anchor..."
+            for r in $REJS; do { echo "----- $r"; cat "$r"; } >> "$REPORT"; done
+            if ! python3 "$RUNNER_TEMP/fix_rej.py" $REJS 2>&1 | tee -a "$REPORT"; then
+              echo "❌ Ada hunk SUSFS yang tidak bisa dipasang otomatis (lihat susfs-report.txt)"
+              exit 1
+            fi
+            find . -name '*.rej' -delete
+            echo "✔ Semua hunk tertolak berhasil dipasang. PERIKSA daftar di atas sebelum flash."
+          elif [ "$PRC" -ne 0 ]; then
+            echo "❌ patch keluar dengan kode $PRC tanpa file .rej"
+            exit 1
+          fi
+
+          cp -f "$KP/fs/susfs.c" fs/susfs.c
+          cp -f "$KP"/include/linux/susfs*.h include/linux/
+          grep -q 'susfs' fs/Makefile || echo 'obj-$(CONFIG_KSU_SUSFS) += susfs.o' >> fs/Makefile
+
+          MISS=0
+          chk() { grep -q "$1" "$2" || { echo "❌ Hook $1 tidak ada di $2"; MISS=1; }; }
+          chk ksu_handle_setresuid kernel/sys.c
+          chk ksu_handle_execveat fs/exec.c
+          chk ksu_handle_faccessat fs/open.c
+          chk ksu_handle_sys_read fs/read_write.c
+          chk ksu_handle_stat fs/stat.c
+          chk ksu_handle_vfs_fstat fs/stat.c
+          chk ksu_handle_sys_reboot kernel/reboot.c
+          chk ksu_handle_input_handle_event drivers/input/input.c
+          [ "$MISS" = 0 ] || exit 1
+
+          grep -E '^#define SUSFS_VERSION' include/linux/susfs.h || true
+          echo "SUSFS_BRANCH_USED=$SUSFS_BRANCH" >> "$GITHUB_ENV"
+          SH
+          python3 -c "import ast,sys;ast.parse(open(sys.argv[1]).read())" "$RUNNER_TEMP/fix_rej.py"
+          bash -n "$RUNNER_TEMP/susfs_apply.sh"
+
+          if bash "$RUNNER_TEMP/susfs_apply.sh"; then
+            echo "SUSFS_ON=yes" >> "$GITHUB_ENV"
+            echo "✔ SUSFS terpasang"
+          elif [ "$IN_FALLBACK" = "yes" ]; then
+            echo "::warning::Patch SUSFS gagal untuk Linux 7.3. Lanjut BakaSU TANPA SUSFS (tracepoint hook). Laporan: artifact susfs-report.txt"
+            git -C src checkout -q -- .
+            git -C src clean -fdxq
+            echo "SUSFS_ON=no" >> "$GITHUB_ENV"
+            echo "SUSFS_FALLBACK=1" >> "$GITHUB_ENV"
+          else
+            echo "❌ Patch SUSFS gagal dan susfsFallback = no"
+            exit 1
+          fi
+
       - name: "🛡️ Add BakaSU (root = bakasu)"
         if: ${{ matrix.variant == 'bakasu' }}
         run: |
@@ -506,105 +778,33 @@ jobs:
           grep -q "kernelsu" drivers/Kconfig  || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
           test -f drivers/kernelsu/Kconfig || { echo "❌ Symlink kernelsu rusak"; exit 1; }
 
-          sed -i '/^CONFIG_KSU\(=\|_\)/d' "$DEFCONFIG_PATH"
-          if [ "$IN_SUSFS" = "yes" ]; then
-            printf '%s\n' CONFIG_KSU=y CONFIG_KSU_SUSFS=y >> "$DEFCONFIG_PATH"
+          sed -i '/^CONFIG_KSU\(=\|_\)/d;/^# CONFIG_KSU\(=\|_\)/d' "$DEFCONFIG_PATH"
+          if [ "${SUSFS_ON:-no}" = "yes" ]; then
+            if grep -qi 'priority' include/linux/susfs*.h; then
+              PRIO="CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y"
+            else
+              PRIO="# CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER is not set"
+            fi
+            printf '%s\n' \
+              CONFIG_KSU=y \
+              CONFIG_KSU_SUSFS=y \
+              CONFIG_KSU_SUSFS_SUS_PATH=y \
+              CONFIG_KSU_SUSFS_SUS_MOUNT=y \
+              CONFIG_KSU_SUSFS_SUS_KSTAT=y \
+              CONFIG_KSU_SUSFS_SPOOF_UNAME=y \
+              CONFIG_KSU_SUSFS_ENABLE_LOG=y \
+              CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y \
+              CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y \
+              CONFIG_KSU_SUSFS_OPEN_REDIRECT=y \
+              CONFIG_KSU_SUSFS_SUS_MAP=y \
+              "$PRIO" \
+              >> "$DEFCONFIG_PATH"
           else
             printf '%s\n' CONFIG_KSU=y CONFIG_KSU_TRACEPOINT_HOOK=y CONFIG_KPROBES=y CONFIG_HAVE_KPROBES=y CONFIG_KPROBE_EVENTS=y >> "$DEFCONFIG_PATH"
           fi
 
           echo "KSU_HASH=$KSU_HASH" >> "$GITHUB_ENV"
           echo "KSU_REPO_USED=$KSU_REPO" >> "$GITHUB_ENV"
-
-      - name: "🧬 Apply SUSFS - BakaSU"
-        if: ${{ matrix.variant == 'bakasu' && github.event.inputs.useSusfs == 'yes' }}
-        run: |
-          set -euo pipefail
-          cd "$KDIR"
-
-          SUSFS_URL="https://gitlab.com/simonpunk/susfs4ksu.git"
-          if [ -n "${IN_SUSFS_BRANCH:-}" ]; then
-            CANDS="$IN_SUSFS_BRANCH"
-          else
-            CANDS="gki-android18-7.3 gki-android17-6.18 gki-android16-6.12"
-          fi
-
-          SUSFS_BRANCH=""
-          for b in $CANDS; do
-            if git ls-remote --exit-code --heads "$SUSFS_URL" "refs/heads/$b" >/dev/null 2>&1; then
-              SUSFS_BRANCH="$b"; break
-            fi
-            echo "ℹ️ susfs4ksu: branch $b tidak ada"
-          done
-          if [ -z "$SUSFS_BRANCH" ]; then
-            echo "❌ Tidak ada branch susfs4ksu yang cocok. Branch yang tersedia:"
-            git ls-remote --heads "$SUSFS_URL" | sed 's#.*refs/heads/##'
-            echo "   Isi input susfsBranch, atau set useSusfs = no."
-            exit 1
-          fi
-          echo "✔ Memakai susfs4ksu branch: $SUSFS_BRANCH"
-
-          SRC="$RUNNER_TEMP/susfs4ksu"
-          rm -rf "$SRC"
-          git clone --depth=1 -b "$SUSFS_BRANCH" "$SUSFS_URL" "$SRC" || {
-            echo "❌ Gagal clone susfs4ksu branch '$SUSFS_BRANCH'"
-            exit 1
-          }
-          KP="$SRC/kernel_patches"
-          PATCH=$(ls "$KP"/50_add_susfs_in_*.patch 2>/dev/null | head -n1 || true)
-          [ -n "$PATCH" ] || { echo "❌ Patch 50_add_susfs_in_* tidak ada, isi $KP:"; ls "$KP"; exit 1; }
-          echo "✔ Patch: $PATCH"
-          if [ "$SUSFS_BRANCH" != "gki-android18-7.3" ]; then
-            echo "⚠️ Branch $SUSFS_BRANCH bukan untuk Linux 7.3; patch bisa gagal atau tidak kompatibel."
-          fi
-
-          STAT_ADAPT=0
-          if perl -0ne 'exit(!/\terror = vfs_getattr\(&path, stat, request_mask, flags\);\n\tif \(error\)\n\t\tgoto out_path;\n/)' fs/stat.c; then
-            perl -0pi -e 's/(\terror = vfs_getattr\(&path, stat, request_mask, flags\);\n)\tif \(error\)\n\t\tgoto out_path;\n/$1/' fs/stat.c
-            STAT_ADAPT=1
-          fi
-
-          if ! patch -p1 --no-backup-if-mismatch < "$PATCH"; then
-            echo "❌ Patch SUSFS gagal. Hunk yang ditolak:"
-            for r in $(find . -name '*.rej' | sort); do echo "----- $r"; cat "$r"; done
-            exit 1
-          fi
-
-          if [ "$STAT_ADAPT" = 1 ]; then
-            perl -0pi -e 's/(\terror = vfs_getattr\(&path, stat, request_mask, flags\);\n)/$1\tif (error)\n\t\tgoto out_path;\n/' fs/stat.c
-          fi
-
-          cp -f "$KP/fs/susfs.c" fs/susfs.c
-          cp -f "$KP"/include/linux/susfs*.h include/linux/
-          grep -q 'susfs' fs/Makefile || echo 'obj-$(CONFIG_KSU_SUSFS) += susfs.o' >> fs/Makefile
-
-          MISS=0
-          chk() { grep -q "$1" "$2" || { echo "❌ Hook $1 tidak ada di $2"; MISS=1; }; }
-          chk ksu_handle_setresuid kernel/sys.c
-          chk ksu_handle_execveat fs/exec.c
-          chk ksu_handle_faccessat fs/open.c
-          chk ksu_handle_sys_read fs/read_write.c
-          chk ksu_handle_stat fs/stat.c
-          chk ksu_handle_vfs_fstat fs/stat.c
-          chk ksu_handle_sys_reboot kernel/reboot.c
-          chk ksu_handle_input_handle_event drivers/input/input.c
-          [ "$MISS" = 0 ] || exit 1
-
-          printf '%s\n' \
-            CONFIG_KSU_SUSFS_SUS_PATH=y \
-            CONFIG_KSU_SUSFS_SUS_MOUNT=y \
-            CONFIG_KSU_SUSFS_SUS_KSTAT=y \
-            CONFIG_KSU_SUSFS_SPOOF_UNAME=y \
-            CONFIG_KSU_SUSFS_ENABLE_LOG=y \
-            CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y \
-            CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y \
-            CONFIG_KSU_SUSFS_OPEN_REDIRECT=y \
-            CONFIG_KSU_SUSFS_SUS_MAP=y \
-            >> "$DEFCONFIG_PATH"
-
-          grep -E '^#define SUSFS_VERSION' include/linux/susfs.h || true
-          echo "SUSFS_ON=yes" >> "$GITHUB_ENV"
-          echo "SUSFS_BRANCH_USED=$SUSFS_BRANCH" >> "$GITHUB_ENV"
 
       - name: "🏗️ Build ${{ matrix.variant }}"
         run: |
@@ -631,7 +831,9 @@ jobs:
           fi
           if echo "$CFGS" | xargs grep -l '^CONFIG_KSU=y' >/dev/null 2>&1; then
             echo "✔ CONFIG_KSU=y ada di config hasil build"
-            [ "${SUSFS_ON:-no}" = "yes" ] && { echo "$CFGS" | xargs grep -h '^CONFIG_KSU_SUSFS=' | head -n1 || echo "⚠️ CONFIG_KSU_SUSFS tidak muncul di .config"; }
+            if [ "${SUSFS_ON:-no}" = "yes" ]; then
+              echo "$CFGS" | xargs grep -h '^CONFIG_KSU_SUSFS=' | head -n1 || echo "⚠️ CONFIG_KSU_SUSFS tidak muncul di .config"
+            fi
           else
             echo "❌ CONFIG_KSU=y TIDAK ada di .config hasil build."
             echo "   ci/build.sh kemungkinan mengabaikan/menimpa sapphire_defconfig. Zip ini TIDAK punya root."
@@ -643,7 +845,7 @@ jobs:
         run: |
           set -e
           cd src
-          Z=$(find . -type f -name '*.zip' -newer ../build.marker -not -path './.git/*' | head -n 5)
+          Z=$(find out-release -maxdepth 1 -type f -name '*.zip' -newer ../build.marker 2>/dev/null | head -n 5 || true)
           echo "Kandidat zip:"; echo "$Z"
           FIRST=$(echo "$Z" | head -n 1)
           [ -n "$FIRST" ] || { echo "❌ Tidak ada zip baru setelah build. Cek build.log."; exit 1; }
@@ -741,6 +943,7 @@ jobs:
             echo "- ${CLANG_VERSION:-}"
             [ "$VARIANT" = "bakasu" ] && echo "- BakaSU: ${KSU_REPO_USED:-?} (${KSU_HASH:-?})"
             [ "${SUSFS_ON:-no}" = "yes" ] && echo "- SUSFS branch: ${SUSFS_BRANCH_USED:-?}"
+            [ "${SUSFS_FALLBACK:-0}" = "1" ] && echo "- ⚠️ SUSFS gagal dipatch, build memakai tracepoint hook (tanpa SUSFS)"
             echo "- Ukuran: $(du -h "$ZIP_PATH" | cut -f1)"
             echo "- Uji dulu: fastboot boot / backup boot sebelum flash permanen"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -752,11 +955,13 @@ jobs:
           path: ${{ env.ZIP_PATH }}
           retention-days: 7
 
-      - name: "📤 Upload log build (jika gagal)"
-        if: failure()
+      - name: "📤 Upload log build / laporan SUSFS"
+        if: always()
         uses: actions/upload-artifact@v6
         with:
           name: build-log-${{ matrix.variant }}
-          path: build.log
+          path: |
+            build.log
+            susfs-report.txt
           retention-days: 3
           if-no-files-found: ignore
