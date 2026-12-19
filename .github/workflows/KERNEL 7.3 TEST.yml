@@ -10,6 +10,14 @@
 #           noksu  = tanpa root
 #           both   = dua job: noksu + bakasu
 #
+#  FIX v5:
+#   - fix_rej.py: penempatan hook fs/open.c (do_faccessat) diperbaiki;
+#     sebelumnya blok badan hook masuk di luar fungsi dan "#endif" dilewati
+#     (error: unterminated conditional directive di fs/open.c).
+#   - Cek keseimbangan #if/#endif setelah patch SUSFS (gagal cepat).
+#   - Catatan: branch susfs4ksu untuk 7.3 belum ada; yang dipakai
+#     gki-android16-6.12, jadi hunk lain bisa saja masih bermasalah.
+#
 #  FIX v4:
 #   - Step baru "Fix ld.lld": buang flag -split-machine-functions yang
 #     tidak dikenal ld.lld (error saat link vdso.so.dbg), dan matikan
@@ -704,14 +712,34 @@ jobs:
           def fallback_susfs_group(target, src, add, pre, post):
               joined_add = '\n'.join(add)
 
-              if target.endswith('fs/open.c') and 'ksu_handle_faccessat' in joined_add:
+              if target.endswith('fs/open.c') and ('ksu_handle_faccessat' in joined_add or 'getname_flags' in joined_add or joined_add.strip().startswith('#endif')):
+                  import re as _re
+                  defi = None
                   for i, line in enumerate(src):
-                      if 'ksu_handle_faccessat' in line or 'SYSCALL_DEFINE3(faccessat' in line or 'int do_faccessat' in line:
-                          ins = i
-                          while ins > 0 and src[ins - 1].strip() != '':
-                              ins -= 1
-                          src[ins:ins] = add + ['']
-                          return src, 'fallback fs/open.c (deklarasi extern)'
+                      if _re.search(r'\bdo_faccessat\s*\(', line) and not line.rstrip().endswith(';') and not line.startswith((' ', '\t')) and 'return' not in line:
+                          defi = i
+                          break
+                  if defi is not None:
+                      endi = len(src)
+                      for j in range(defi + 1, len(src)):
+                          if src[j].startswith('}'):
+                              endi = j
+                              break
+                      upa = None
+                      for j in range(defi, endi):
+                          if 'user_path_at(' in src[j]:
+                              upa = j
+                              break
+                      only_endif = all(norm(x).startswith('#') for x in add) and any(norm(x) == '#endif' for x in add)
+                      if 'getname_flags' in joined_add and upa is not None:
+                          src[upa:upa] = add
+                          return src, 'fallback fs/open.c (badan do_faccessat, sebelum user_path_at)'
+                      if only_endif and upa is not None:
+                          src[upa + 1:upa + 1] = add
+                          return src, 'fallback fs/open.c (#endif setelah user_path_at)'
+                      if 'extern' in joined_add and 'getname_flags' not in joined_add:
+                          src[defi:defi] = add + ['']
+                          return src, 'fallback fs/open.c (deklarasi extern sebelum do_faccessat)'
 
               if target.endswith('fs/namei.c') and ('skip_orig_flow' in joined_add or 'CONFIG_KSU_SUSFS_SUS_PATH' in joined_add):
                   cands = [i for i, line in enumerate(src) if 'skip_orig_flow:' in line]
@@ -777,7 +805,7 @@ jobs:
                   i = best[0]
                   src[i:i + len(rem)] = add
                   return src, 'ganti/hapus berdasarkan baris yang dihapus'
-              if add and meaningful(add) and find_block(src, add):
+              if add and meaningful(add) and not all(norm(x).startswith('#') for x in add) and find_block(src, add):
                   return src, 'sudah ada, dilewati'
               n = len(pre)
               for L in range(n, 0, -1):
@@ -902,6 +930,16 @@ jobs:
           cp -f "$KP/fs/susfs.c" fs/susfs.c
           cp -f "$KP"/include/linux/susfs*.h include/linux/
           grep -q 'susfs' fs/Makefile || echo 'obj-$(CONFIG_KSU_SUSFS) += susfs.o' >> fs/Makefile
+
+          # Cek keseimbangan #if/#endif di file yang dipatch: gagal cepat, tidak
+          # perlu menunggu kompilasi 4 menit untuk tahu penempatan patch salah.
+          BAL=0
+          for f in $(git -C "$KDIR" diff --name-only --relative -- '*.c' '*.h' 2>/dev/null); do
+            python3 -c 'import sys,re;t=open(sys.argv[1],errors="replace").read().split("\n");i=sum(1 for l in t if re.match(r"\s*#\s*(if|ifdef|ifndef)\b",l));e=sum(1 for l in t if re.match(r"\s*#\s*endif\b",l));sys.exit(0 if i==e else 1)' "$f" \
+              || { echo "❌ #if/#endif tidak seimbang setelah patch: $f"; BAL=1; }
+          done
+          [ "$BAL" = 0 ] || { echo "❌ Penempatan patch SUSFS salah (lihat susfs-report.txt)"; exit 1; }
+          echo "✔ #if/#endif seimbang di semua file yang dipatch"
 
           MISS=0
           chk() { grep -q "$1" "$2" || { echo "❌ Hook $1 tidak ada di $2"; MISS=1; }; }
