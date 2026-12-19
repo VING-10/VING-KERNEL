@@ -1,4 +1,4 @@
-concurrency: # =====================================================================
+# =====================================================================
 # VING Kernel Builder (Gabungan) - Redmi Note 13 4G (sapphire), GKI 5.15
 #
 #  Pilih SOURCE : google (GKI polos) | clo (GKI + CLO) | both (google + clo,
