@@ -192,7 +192,7 @@ on:
         description: "Governor tambahan: both (reflex + vorpal) | reflex | vorpal | no"
         required: true
         type: choice
-        default: "both"
+        default: "no"
         options:
           - "both"
           - "reflex"
