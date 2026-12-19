@@ -10,6 +10,11 @@
 #           noksu  = tanpa root
 #           both   = dua job: noksu + bakasu
 #
+#  FIX v4:
+#   - Step baru "Fix ld.lld": buang flag -split-machine-functions yang
+#     tidak dikenal ld.lld (error saat link vdso.so.dbg), dan matikan
+#     AUTOFDO_CLANG / PROPELLER_CLANG kalau simbolnya ada.
+#
 #  FIX v3:
 #   - pahole dibuild dari source (kernel-build-tools tidak punya pahole,
 #     pahole apt 1.25 gagal di langkah BTF -> kalau build gagal, berhenti)
@@ -1166,6 +1171,40 @@ jobs:
             echo "ℹ️ TCP congestion default tidak diubah"
           fi
           grep -E '^(# )?CONFIG_(TCP_CONG_|DEFAULT_TCP_CONG|DEFAULT_BBR|DEFAULT_WESTWOOD|NET_SCH_FQ=)' "$CFG" || true
+
+      - name: "🩹 Fix ld.lld: buang -split-machine-functions"
+        run: |
+          set -uo pipefail
+          export PATH="$KBT_BIN:$CLANG_DIR/bin:$PATH"
+          echo "ld.lld : $(command -v ld.lld) -> $(ld.lld --version | head -n1)"
+          echo "clang  : $(command -v clang) -> $(clang --version | head -n1)"
+          cd src
+
+          echo "== Sumber flag (sebelum) =="
+          grep -rIn --exclude-dir=.git -e 'split-machine-functions' . | head -n 30 || true
+
+          # 1) Matikan fitur profil (AutoFDO/Propeller) kalau simbolnya ada
+          for SYM in AUTOFDO_CLANG PROPELLER_CLANG; do
+            if grep -rqE --include='Kconfig*' "^config ${SYM}\b" kernel 2>/dev/null; then
+              sed -i -E "/^(# )?CONFIG_${SYM}[= ]/d" "$DEFCONFIG_PATH"
+              echo "# CONFIG_${SYM} is not set" >> "$DEFCONFIG_PATH"
+              echo "✔ CONFIG_${SYM} dimatikan"
+            fi
+          done
+
+          # 2) Buang flag yang tidak dikenal ld.lld dari Makefile / skrip
+          FILES=$(grep -rIl --exclude-dir=.git -e 'split-machine-functions' . 2>/dev/null || true)
+          for f in $FILES; do
+            sed -i -E \
+              -e 's/--?mllvm[ =]+-?split-machine-functions//g' \
+              -e 's/-plugin-opt=-?split-machine-functions//g' \
+              -e 's/-f(no-)?split-machine-functions//g' \
+              "$f"
+            echo "✔ dibersihkan: $f"
+          done
+
+          echo "== Sisa (harus kosong) =="
+          grep -rIn --exclude-dir=.git -e 'split-machine-functions' . | head -n 10 || true
 
       - name: "🏗️ Build ${{ matrix.variant }}"
         run: |
