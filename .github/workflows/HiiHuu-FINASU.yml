@@ -713,16 +713,310 @@ jobs:
           IN_KSU_REF: ${{ github.event.inputs.ksuRef }}
           IN_KSU_SIGNATURE: ${{ github.event.inputs.ksuSignature }}
           IN_MANAGER_APK_URL: ${{ github.event.inputs.managerApkUrl }}
-          USE_SUSFS: ${{ github.event.inputs.useSusfs }}
-        run: bash "$GITHUB_WORKSPACE/.github/scripts/root/finasu.sh"
+        run: |
+          set -euo pipefail
+
+          KSU_REPO="${IN_KSU_REPO:-LyraVoid/FinaSU}"
+          REQ_REF="${IN_KSU_REF:-auto}"
+
+          AUTH=()
+          [ -n "${GITHUB_TOKEN:-}" ] && AUTH=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+          api() {
+            curl -fsSL --retry 3 "${AUTH[@]}" -H "Accept: application/vnd.github+json" "$1"
+          }
+
+          REL_JSON=$(api "https://api.github.com/repos/${KSU_REPO}/releases/latest" 2>/dev/null || true)
+          LATEST_TAG=$(printf '%s' "$REL_JSON" | jq -r '.tag_name // empty' 2>/dev/null || true)
+          if [ -z "$LATEST_TAG" ]; then
+            LATEST_TAG=$(git ls-remote --tags --refs --sort=-v:refname "https://github.com/${KSU_REPO}" 'v*' 2>/dev/null \
+              | awk '{sub("refs/tags/","",$2); print $2}' \
+              | grep -E '^v[0-9]+(\.[0-9]+)*$' | head -n1 || true)
+          fi
+
+          case "$REQ_REF" in
+            ""|auto|latest|release)
+              [ -n "$LATEST_TAG" ] || { echo "❌ Tidak bisa menentukan rilis terbaru ${KSU_REPO}. Isi ksuRef manual (tag/branch)."; exit 1; }
+              REF="$LATEST_TAG"
+              echo "✔ ksuRef=auto -> rilis stabil terbaru: $REF"
+              ;;
+            *)
+              REF="$REQ_REF"
+              echo "ℹ️ ksuRef manual: $REF (rilis terbaru saat ini: ${LATEST_TAG:-tidak diketahui})"
+              ;;
+          esac
+
+          rm -rf FinaSU drivers/kernelsu
+          git clone "https://github.com/${KSU_REPO}" FinaSU || { echo "❌ Gagal clone https://github.com/${KSU_REPO}"; exit 1; }
+          if ! git -C FinaSU checkout --detach "$REF" 2>/dev/null; then
+            git -C FinaSU fetch origin "$REF" || {
+              echo "❌ Ref '$REF' tidak ditemukan. Tag terbaru:"
+              git -C FinaSU tag --sort=-v:refname | head -n10
+              exit 1
+            }
+            git -C FinaSU checkout --detach FETCH_HEAD
+          fi
+          KSU_HASH=$(git -C FinaSU rev-parse --short=12 HEAD)
+          KSU_DESC=$(git -C FinaSU describe --tags --always 2>/dev/null || echo "$KSU_HASH")
+          KSU_TAG=$(printf '%s' "$REF" | tr -cd 'A-Za-z0-9._-')
+          echo "✔ FinaSU: ${KSU_REPO}@${REF} (${KSU_DESC}, ${KSU_HASH})"
+
+          test -d FinaSU/kernel || { echo "❌ FinaSU/kernel tidak ada"; exit 1; }
+          test -f FinaSU/kernel/Kconfig || { echo "❌ FinaSU/kernel/Kconfig tidak ada"; exit 1; }
+
+          SIG="${IN_KSU_SIGNATURE:-}"
+          SIZE=""; HASH=""
+          if [ -n "$SIG" ]; then
+            case "$SIG" in
+              ?*:?*) SIZE="${SIG%%:*}"; HASH="${SIG#*:}" ;;
+              *) echo "❌ ksuSignature harus berformat size:hash"; exit 1 ;;
+            esac
+          fi
+          SIG_SRC="override manual"
+
+          if [ -z "$SIZE" ] || [ -z "$HASH" ]; then
+            APK_URL="${IN_MANAGER_APK_URL:-}"
+            if [ -z "$APK_URL" ] && [ -n "$REL_JSON" ]; then
+              APK_URL=$(printf '%s' "$REL_JSON" | jq -r '[.assets[]?.browser_download_url | select(test("\\.apk$";"i")) | select(test("debug|unsigned";"i")|not)] | .[0] // empty' 2>/dev/null || true)
+            fi
+
+            if [ -n "$APK_URL" ]; then
+              echo "⬇️ Membaca signature manager dari: $APK_URL"
+              if curl -fsSL --retry 3 -o "$RUNNER_TEMP/manager.apk" "$APK_URL"; then
+                cat > "$RUNNER_TEMP/apksig.py" << 'PYEOF'
+          import hashlib, struct, sys
+
+          def u32(b, o):
+              return struct.unpack_from('<I', b, o)[0]
+
+          def u64(b, o):
+              return struct.unpack_from('<Q', b, o)[0]
+
+          def certs_from(val):
+              out = []
+              o, end = 4, 4 + u32(val, 0)
+              while o < end:
+                  slen = u32(val, o)
+                  signer = val[o + 4:o + 4 + slen]
+                  o += 4 + slen
+                  sd = signer[4:4 + u32(signer, 0)]
+                  q = 4 + u32(sd, 0)
+                  cend = q + 4 + u32(sd, q)
+                  q += 4
+                  while q < cend:
+                      clen = u32(sd, q)
+                      out.append(sd[q + 4:q + 4 + clen])
+                      q += 4 + clen
+              return out
+
+          data = open(sys.argv[1], 'rb').read()
+          eocd = data.rfind(b'PK\x05\x06')
+          if eocd < 0:
+              sys.exit('EOCD tidak ditemukan')
+          cd = u32(data, eocd + 16)
+          if data[cd - 16:cd] != b'APK Sig Block 42':
+              sys.exit('APK Signing Block tidak ada')
+          pos, end = cd - u64(data, cd - 24), cd - 24
+          found = {}
+          while pos < end:
+              ln = u64(data, pos)
+              pid = u32(data, pos + 8)
+              found[pid] = data[pos + 12:pos + 8 + ln]
+              pos += 8 + ln
+          val = found.get(0x7109871a) or found.get(0xf05368c0)
+          if val is None:
+              sys.exit('Blok signature v2/v3 tidak ditemukan')
+          certs = certs_from(val)
+          if not certs:
+              sys.exit('Sertifikat tidak ditemukan')
+          c = certs[0]
+          print('0x%04x %s' % (len(c), hashlib.sha256(c).hexdigest()))
+          PYEOF
+                if OUT=$(python3 "$RUNNER_TEMP/apksig.py" "$RUNNER_TEMP/manager.apk" 2>&1); then
+                  SIZE="${OUT%% *}"
+                  HASH="${OUT##* }"
+                  SIG_SRC="APK rilis (${APK_URL##*/})"
+                else
+                  echo "⚠️ Gagal membaca signature APK: $OUT"
+                  SIZE=""; HASH=""
+                fi
+              else
+                echo "⚠️ Gagal mengunduh APK manager"
+              fi
+              rm -f "$RUNNER_TEMP/manager.apk"
+            else
+              echo "⚠️ APK manager rilis tidak ditemukan, akan memakai sertifikat resmi dari dokumentasi"
+            fi
+          fi
+
+          OFFICIAL_SIZE="0x02cc"
+          OFFICIAL_HASH="2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458"
+
+          if [ -z "$SIZE" ] || [ -z "$HASH" ]; then
+            SIZE="$OFFICIAL_SIZE"
+            HASH="$OFFICIAL_HASH"
+            SIG_SRC="sertifikat resmi FinaSU (dokumentasi)"
+            echo "⚠️ APK tidak bisa dibaca, memakai sertifikat resmi dari dokumentasi FinaSU"
+          fi
+
+          printf '%s' "$SIZE" | grep -Eq '^(0x[0-9a-fA-F]+|[0-9]+)$' || { echo "❌ KSU_EXPECTED_SIZE tidak valid: $SIZE"; exit 1; }
+          printf '%s' "$HASH" | grep -Eq '^[0-9a-fA-F]{64}$' || { echo "❌ KSU_EXPECTED_HASH tidak valid: $HASH"; exit 1; }
+          HASH=$(printf '%s' "$HASH" | tr 'A-F' 'a-f')
+          echo "KSU_EXPECTED_SIZE=${SIZE}" >> $GITHUB_ENV
+          echo "KSU_EXPECTED_HASH=${HASH}" >> $GITHUB_ENV
+          echo "✔ Signature manager (${SIG_SRC}): size=${SIZE} hash=${HASH}"
+          if [ "$HASH" != "$OFFICIAL_HASH" ]; then
+            echo "ℹ️ Sertifikat ini BERBEDA dari sertifikat resmi FinaSU (manager self-signed atau kunci rilis berganti). Pasang manager dengan sertifikat yang sama."
+          fi
+
+          manual_link() {
+            rm -f drivers/kernelsu
+            ln -sfn ../FinaSU/kernel drivers/kernelsu
+            grep -q 'kernelsu' drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
+            grep -q 'kernelsu' drivers/Kconfig  || sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          }
+          if [ -f FinaSU/kernel/setup.sh ]; then
+            bash FinaSU/kernel/setup.sh --dir "$PWD/FinaSU" || {
+              echo "⚠️ setup.sh keluar non-zero, memakai integrasi manual"
+              manual_link
+            }
+          else
+            echo "⚠️ FinaSU/kernel/setup.sh tidak ada, memakai integrasi manual"
+            manual_link
+          fi
+          test -f drivers/kernelsu/Kconfig || { echo "❌ Symlink kernelsu rusak"; exit 1; }
+
+          echo "ℹ️ Daftar opsi Kconfig di FinaSU:"
+          grep -E '^(config|menuconfig) ' drivers/kernelsu/Kconfig || true
+
+          CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
+          sed -i '/^CONFIG_KSU\(=\|_\)/d' "$CONFIG_FILE"
+
+          sed -i -E '/^(# )?CONFIG_(KPROBES|KALLSYMS|KALLSYMS_ALL|EXT4_FS|HEADERS_INSTALL)[= ]/d' "$CONFIG_FILE"
+          printf '%s\n' \
+            CONFIG_KPROBES=y \
+            CONFIG_KALLSYMS=y \
+            CONFIG_KALLSYMS_ALL=y \
+            CONFIG_EXT4_FS=y \
+            CONFIG_HEADERS_INSTALL=y \
+            >> "$CONFIG_FILE"
+
+          if [ "${{ github.event.inputs.useSusfs }}" = "yes" ]; then
+            printf '%s\n' \
+              CONFIG_KSU=y \
+              CONFIG_KSU_SUSFS=y \
+              CONFIG_THREAD_INFO_IN_TASK=y \
+              >> "$CONFIG_FILE"
+
+            INLINE_SYM=$(grep -E '^(config|menuconfig) KSU_.*SUSFS.*INLINE' drivers/kernelsu/Kconfig | awk '{print $2}' | head -n1 || true)
+            if [ -n "$INLINE_SYM" ]; then
+              echo "CONFIG_${INLINE_SYM}=y" >> "$CONFIG_FILE"
+              echo "✔ Mengaktifkan hook inline: CONFIG_${INLINE_SYM}=y"
+            else
+              echo "CONFIG_KSU_HOOK_SUSFS_INLINE=y" >> "$CONFIG_FILE"
+              echo "CONFIG_KSU_SUSFS_INLINE=y" >> "$CONFIG_FILE"
+            fi
+
+            TP_SYMS=$(grep -E '^(config|menuconfig) KSU_.*TRACEPOINT' drivers/kernelsu/Kconfig | awk '{print $2}' || true)
+            for sym in $TP_SYMS; do
+              echo "# CONFIG_${sym} is not set" >> "$CONFIG_FILE"
+            done
+          else
+            printf '%s\n' \
+              CONFIG_KSU=y \
+              CONFIG_KSU_HOOK_TRACEPOINT=y \
+              >> "$CONFIG_FILE"
+          fi
+
+          echo "KSU_HASH=$KSU_HASH" >> $GITHUB_ENV
+          echo "KSU_TAG=$KSU_TAG" >> $GITHUB_ENV
+
+          {
+            echo "### 🛡️ FinaSU"
+            echo "- Repo/ref: \`${KSU_REPO}@${REF}\` (\`${KSU_DESC}\`, \`${KSU_HASH}\`)"
+            echo "- Signature manager: ${SIG_SRC:-default FinaSU}"
+            echo "- Pasang manager dari rilis: https://github.com/${KSU_REPO}/releases (pilih versi yang sama dengan \`${REF}\`)"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: "🧬 Apply SUSFS - FinaSU (Inline)"
         if: ${{ matrix.variant == 'ksu' && github.event.inputs.useSusfs == 'yes' }}
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         env:
           IN_SUSFS_BRANCH: ${{ github.event.inputs.susfsBranch }}
-          USE_SUSFS: ${{ github.event.inputs.useSusfs }}
-        run: bash "$GITHUB_WORKSPACE/.github/scripts/root/finasu-susfs.sh"
+        run: |
+          set -euo pipefail
+
+          SUSFS_BRANCH="${IN_SUSFS_BRANCH:-gki-android13-5.15}"
+          SRC="$WORK_DIR/susfs4ksu"
+          rm -rf "$SRC"
+          git clone -b "$SUSFS_BRANCH" --single-branch https://gitlab.com/simonpunk/susfs4ksu.git "$SRC" || {
+            echo "❌ Gagal clone susfs4ksu branch '$SUSFS_BRANCH'"
+            exit 1
+          }
+
+          PIN=""
+          PIN_FILE="FinaSU/scripts/check-susfs-upstream.sh"
+          [ -f "$PIN_FILE" ] && PIN=$(grep -m1 'EXPECTED_COMMIT' "$PIN_FILE" | grep -oE '[0-9a-f]{40}' | head -n1 || true)
+          if [ -n "$PIN" ]; then
+            if git -C "$SRC" cat-file -e "${PIN}^{commit}" 2>/dev/null; then
+              git -C "$SRC" checkout -q "$PIN"
+              echo "✔ susfs4ksu dipin ke commit yang divalidasi FinaSU: $PIN"
+            else
+              echo "ℹ️ Commit pin FinaSU ($PIN) tidak ada di branch '$SUSFS_BRANCH', memakai HEAD branch"
+            fi
+          else
+            echo "ℹ️ Pin SUSFS dari FinaSU tidak ditemukan, memakai HEAD branch '$SUSFS_BRANCH'"
+          fi
+          KP="$SRC/kernel_patches"
+          PATCH=$(ls "$KP"/50_add_susfs_in_*.patch 2>/dev/null | head -n1 || true)
+          [ -n "$PATCH" ] || { echo "❌ Patch 50_add_susfs_in_* tidak ada, isi $KP:"; ls "$KP"; exit 1; }
+          echo "✔ Patch SUSFS: $PATCH"
+
+          STAT_ADAPT=0
+          if perl -0ne 'exit(!/\terror = vfs_getattr\(&path, stat, request_mask, flags\);\n\tif \(error\)\n\t\tgoto out_path;\n/)' fs/stat.c; then
+            perl -0pi -e 's/(\terror = vfs_getattr\(&path, stat, request_mask, flags\);\n)\tif \(error\)\n\t\tgoto out_path;\n/$1/' fs/stat.c
+            STAT_ADAPT=1
+          fi
+
+          if ! patch -p1 --no-backup-if-mismatch < "$PATCH"; then
+            echo "❌ Patch SUSFS gagal. Hunk yang ditolak:"
+            for r in $(find . -name '*.rej' | sort); do echo "----- $r"; cat "$r"; done
+            exit 1
+          fi
+
+          if [ "$STAT_ADAPT" = 1 ]; then
+            perl -0pi -e 's/(\terror = vfs_getattr\(&path, stat, request_mask, flags\);\n)/$1\tif (error)\n\t\tgoto out_path;\n/' fs/stat.c
+          fi
+
+          cp -f "$KP/fs/susfs.c" fs/susfs.c
+          cp -f "$KP"/include/linux/susfs*.h include/linux/
+          grep -q 'susfs' fs/Makefile || echo 'obj-$(CONFIG_KSU_SUSFS) += susfs.o' >> fs/Makefile
+
+          MISS=0
+          chk() { grep -q "$1" "$2" || { echo "❌ Hook inline $1 tidak ada di $2"; MISS=1; }; }
+          chk ksu_handle_setresuid kernel/sys.c
+          chk ksu_handle_execveat fs/exec.c
+          chk ksu_handle_faccessat fs/open.c
+          chk ksu_handle_sys_read fs/read_write.c
+          chk ksu_handle_stat fs/stat.c
+          chk ksu_handle_vfs_fstat fs/stat.c
+          chk ksu_handle_sys_reboot kernel/reboot.c
+          chk ksu_handle_input_handle_event drivers/input/input.c
+          [ "$MISS" = 0 ] || exit 1
+
+          printf '%s\n' \
+            CONFIG_KSU_SUSFS_SUS_PATH=y \
+            CONFIG_KSU_SUSFS_SUS_MOUNT=y \
+            CONFIG_KSU_SUSFS_SUS_KSTAT=y \
+            CONFIG_KSU_SUSFS_SPOOF_UNAME=y \
+            CONFIG_KSU_SUSFS_ENABLE_LOG=y \
+            CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y \
+            CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y \
+            CONFIG_KSU_SUSFS_OPEN_REDIRECT=y \
+            CONFIG_KSU_SUSFS_SUS_MAP=y \
+            >> "arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
+
+          grep -E '^#define SUSFS_VERSION' include/linux/susfs.h || true
+          echo "SUSFS_ON=yes" >> $GITHUB_ENV
 
       - name: "🌐 Apply BBRv3"
         if: ${{ github.event.inputs.useBbrv3 == 'yes' }}
