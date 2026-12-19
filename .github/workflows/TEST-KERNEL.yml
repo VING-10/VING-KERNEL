@@ -192,7 +192,7 @@ on:
         description: "Governor tambahan: both (reflex + vorpal) | reflex | vorpal | no"
         required: true
         type: choice
-        default: "both"
+        default: "no"
         options:
           - "both"
           - "reflex"
@@ -2050,6 +2050,7 @@ jobs:
           credit "showdo / vc-teahouse: Baseband-guard"
           case "$IN_GOV" in reflex|both) credit "Masahito Suzuki: Reflex governor" ;; esac
           case "$IN_GOV" in vorpal|both) credit "Templar Dev (Steambot12): Vorpal governor" ;; esac
+          case "$IN_GOV" in reflex|vorpal|both) credit "kusonekoworld-max (KonekoKernel-GKI / MomenToMoiX-Kernel-GKI): governor port & patches"; echo "Governor patches: https://github.com/kusonekoworld-max/KonekoKernel-GKI" >> AnyKernel3/CREDITS.txt ;; esac
           if [ -n "$KSU_HASH" ]; then credit "$ROOT_CREDIT"; echo "Root: $ROOT_URL" >> AnyKernel3/CREDITS.txt; fi
           [ "$SUSFS" = "yes" ] && credit "simonpunk: SUSFS"
           [ "$BBR3" = "yes" ] && credit "Google / WildKernels: BBRv3"
