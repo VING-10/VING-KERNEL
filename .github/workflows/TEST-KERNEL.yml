@@ -9,7 +9,7 @@
 #  Disarankan untuk uji pertama: buildKSU = noksu (mengisolasi masalah source),
 #  lalu ksu. Uji boot dengan "fastboot boot" sebelum flash permanen.
 # =====================================================================
-name: "TEST-TEST-TEST(FinaSU / BakaSU / KernelSU-Next)"
+name: "TEST-TEST-TEST"
 
 env:
   OUT_DIR: "out"
