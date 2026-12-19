@@ -692,16 +692,113 @@ jobs:
         env:
           IN_KSU_REPO: ${{ github.event.inputs.ksuRepo }}
           IN_KSU_REF: ${{ github.event.inputs.ksuRef }}
-          USE_SUSFS: ${{ github.event.inputs.useSusfs }}
-        run: bash "$GITHUB_WORKSPACE/.github/scripts/root/bakasu.sh"
+        run: |
+          set -euo pipefail
+
+          KSU_REPO="${IN_KSU_REPO:-Baka-SU/BakaSU}"
+          KSU_REF="${IN_KSU_REF:-main}"
+
+          rm -rf BakaSU
+          if ! git clone "https://github.com/${KSU_REPO}" BakaSU; then
+            echo "❌ Gagal clone https://github.com/${KSU_REPO}"
+            echo "   Pastikan repo benar (default: Baka-SU/BakaSU)"
+            exit 1
+          fi
+          if ! git -C BakaSU checkout "$KSU_REF" 2>/dev/null; then
+            git -C BakaSU fetch --depth=1 origin "$KSU_REF" || {
+              echo "❌ Ref '$KSU_REF' tidak ditemukan. Branch yang tersedia:"
+              git -C BakaSU branch -r
+              exit 1
+            }
+            git -C BakaSU checkout FETCH_HEAD
+          fi
+          KSU_HASH=$(git -C BakaSU rev-parse --short=12 HEAD)
+          echo "✔ BakaSU: ${KSU_REPO}@${KSU_REF} (${KSU_HASH})"
+
+          test -d BakaSU/kernel || { echo "❌ BakaSU/kernel tidak ada"; exit 1; }
+          test -f BakaSU/kernel/Kconfig || { echo "❌ BakaSU/kernel/Kconfig tidak ada"; exit 1; }
+
+          ln -sfn ../BakaSU/kernel drivers/kernelsu
+          grep -q "kernelsu" drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
+          grep -q "kernelsu" drivers/Kconfig  || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          test -f drivers/kernelsu/Kconfig || { echo "❌ Symlink kernelsu rusak"; exit 1; }
+
+          CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
+          sed -i '/^CONFIG_KSU\(=\|_\)/d' "$CONFIG_FILE"
+          if [ "${{ github.event.inputs.useSusfs }}" = "yes" ]; then
+            printf '%s\n' CONFIG_KSU=y CONFIG_KSU_SUSFS=y >> "$CONFIG_FILE"
+          else
+            printf '%s\n' CONFIG_KSU=y CONFIG_KSU_TRACEPOINT_HOOK=y CONFIG_KPROBES=y CONFIG_HAVE_KPROBES=y CONFIG_KPROBE_EVENTS=y >> "$CONFIG_FILE"
+          fi
+
+          echo "KSU_HASH=$KSU_HASH" >> $GITHUB_ENV
 
       - name: "🧬 Apply SUSFS - BakaSU"
         if: ${{ matrix.variant == 'ksu' && github.event.inputs.useSusfs == 'yes' }}
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         env:
           IN_SUSFS_BRANCH: ${{ github.event.inputs.susfsBranch }}
-          USE_SUSFS: ${{ github.event.inputs.useSusfs }}
-        run: bash "$GITHUB_WORKSPACE/.github/scripts/root/bakasu-susfs.sh"
+        run: |
+          set -euo pipefail
+
+          SUSFS_BRANCH="${IN_SUSFS_BRANCH:-gki-android13-5.15}"
+          SRC="$WORK_DIR/susfs4ksu"
+          rm -rf "$SRC"
+          git clone --depth=1 -b "$SUSFS_BRANCH" https://gitlab.com/simonpunk/susfs4ksu.git "$SRC" || {
+            echo "❌ Gagal clone susfs4ksu branch '$SUSFS_BRANCH'"
+            exit 1
+          }
+          KP="$SRC/kernel_patches"
+          PATCH=$(ls "$KP"/50_add_susfs_in_*.patch 2>/dev/null | head -n1 || true)
+          [ -n "$PATCH" ] || { echo "❌ Patch 50_add_susfs_in_* tidak ada, isi $KP:"; ls "$KP"; exit 1; }
+          echo "✔ Patch: $PATCH"
+
+          STAT_ADAPT=0
+          if perl -0ne 'exit(!/\terror = vfs_getattr\(&path, stat, request_mask, flags\);\n\tif \(error\)\n\t\tgoto out_path;\n/)' fs/stat.c; then
+            perl -0pi -e 's/(\terror = vfs_getattr\(&path, stat, request_mask, flags\);\n)\tif \(error\)\n\t\tgoto out_path;\n/$1/' fs/stat.c
+            STAT_ADAPT=1
+          fi
+
+          if ! patch -p1 --no-backup-if-mismatch < "$PATCH"; then
+            echo "❌ Patch SUSFS gagal. Hunk yang ditolak:"
+            for r in $(find . -name '*.rej' | sort); do echo "----- $r"; cat "$r"; done
+            exit 1
+          fi
+
+          if [ "$STAT_ADAPT" = 1 ]; then
+            perl -0pi -e 's/(\terror = vfs_getattr\(&path, stat, request_mask, flags\);\n)/$1\tif (error)\n\t\tgoto out_path;\n/' fs/stat.c
+          fi
+
+          cp -f "$KP/fs/susfs.c" fs/susfs.c
+          cp -f "$KP"/include/linux/susfs*.h include/linux/
+          grep -q 'susfs' fs/Makefile || echo 'obj-$(CONFIG_KSU_SUSFS) += susfs.o' >> fs/Makefile
+
+          MISS=0
+          chk() { grep -q "$1" "$2" || { echo "❌ Hook $1 tidak ada di $2"; MISS=1; }; }
+          chk ksu_handle_setresuid kernel/sys.c
+          chk ksu_handle_execveat fs/exec.c
+          chk ksu_handle_faccessat fs/open.c
+          chk ksu_handle_sys_read fs/read_write.c
+          chk ksu_handle_stat fs/stat.c
+          chk ksu_handle_vfs_fstat fs/stat.c
+          chk ksu_handle_sys_reboot kernel/reboot.c
+          chk ksu_handle_input_handle_event drivers/input/input.c
+          [ "$MISS" = 0 ] || exit 1
+
+          printf '%s\n' \
+            CONFIG_KSU_SUSFS_SUS_PATH=y \
+            CONFIG_KSU_SUSFS_SUS_MOUNT=y \
+            CONFIG_KSU_SUSFS_SUS_KSTAT=y \
+            CONFIG_KSU_SUSFS_SPOOF_UNAME=y \
+            CONFIG_KSU_SUSFS_ENABLE_LOG=y \
+            CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y \
+            CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y \
+            CONFIG_KSU_SUSFS_OPEN_REDIRECT=y \
+            CONFIG_KSU_SUSFS_SUS_MAP=y \
+            >> "arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
+
+          grep -E '^#define SUSFS_VERSION' include/linux/susfs.h || true
+          echo "SUSFS_ON=yes" >> $GITHUB_ENV
 
       - name: "🌐 Apply BBRv3"
         if: ${{ github.event.inputs.useBbrv3 == 'yes' }}
