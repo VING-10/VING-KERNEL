@@ -10,6 +10,13 @@
 #           noksu  = tanpa root
 #           both   = dua job: noksu + bakasu
 #
+#  FIX v6:
+#   - fix_rej.py: hook faccessat SUSFS untuk Linux 7.3. Di 7.3 do_faccessat
+#     memakai CLASS(filename_uflags, name) + filename_lookup(), tidak ada
+#     user_path_at() lagi. Hook dipasang sebelum filename_lookup() dengan
+#     &name, hunk "#endif" susulan dilewati supaya #if/#endif seimbang.
+#     (Penyebab gagal: "fs/open.c hunk 2: anchor konteks tidak ditemukan")
+#
 #  FIX v5:
 #   - fix_rej.py: penempatan hook fs/open.c (do_faccessat) diperbaiki;
 #     sebelumnya blok badan hook masuk di luar fungsi dan "#endif" dilewati
@@ -638,6 +645,9 @@ jobs:
           cat > "$RUNNER_TEMP/fix_rej.py" << 'PY'
           import sys
 
+          # Status antar-hunk untuk fs/open.c (hook faccessat versi 7.3)
+          OPEN_STATE = {'skip_endif': False}
+
           def norm(s):
               return ' '.join(s.split())
 
@@ -725,15 +735,26 @@ jobs:
                           if src[j].startswith('}'):
                               endi = j
                               break
-                      upa = None
-                      for j in range(defi, endi):
-                          if 'user_path_at(' in src[j]:
-                              upa = j
-                              break
+                      upa = next((j for j in range(defi, endi) if 'user_path_at(' in src[j]), None)
+                      lkp = next((j for j in range(defi, endi) if 'filename_lookup(' in src[j]), None)
                       only_endif = all(norm(x).startswith('#') for x in add) and any(norm(x) == '#endif' for x in add)
-                      if 'getname_flags' in joined_add and upa is not None:
-                          src[upa:upa] = add
-                          return src, 'fallback fs/open.c (badan do_faccessat, sebelum user_path_at)'
+                      if 'getname_flags' in joined_add:
+                          if upa is not None:
+                              src[upa:upa] = add
+                              return src, 'fallback fs/open.c (badan do_faccessat, sebelum user_path_at)'
+                          if lkp is not None:
+                              src[lkp:lkp] = [
+                                  '#ifdef CONFIG_KSU_SUSFS',
+                                  '\tif (!susfs_is_current_proc_no_su() && static_branch_likely(&ksu_su_compat_enabled)) {',
+                                  '\t\tif (unlikely(__ksu_is_allow_uid_for_current(current_uid().val)))',
+                                  '\t\t\tksu_handle_faccessat(&dfd, &name, &mode, NULL);',
+                                  '\t}',
+                                  '#endif']
+                              OPEN_STATE['skip_endif'] = True
+                              return src, 'fallback fs/open.c (7.3: hook sebelum filename_lookup)'
+                      if only_endif and OPEN_STATE['skip_endif']:
+                          OPEN_STATE['skip_endif'] = False
+                          return src, 'fs/open.c #endif dilewati (blok 7.3 sudah seimbang)'
                       if only_endif and upa is not None:
                           src[upa + 1:upa + 1] = add
                           return src, 'fallback fs/open.c (#endif setelah user_path_at)'
@@ -836,6 +857,7 @@ jobs:
           rc = 0
           for rej in sys.argv[1:]:
               target = rej[:-4]
+              OPEN_STATE['skip_endif'] = False
               src = open(target, encoding='utf-8', errors='surrogateescape').read().split('\n')
               file_ok = True
               for n, h in enumerate(parse_rej(rej), 1):
