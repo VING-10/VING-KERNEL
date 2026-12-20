@@ -1253,15 +1253,12 @@ jobs:
           ;; esac
           echo "✔ Governor ditambahkan: $GOV"
 
-      - name: "🧰 Config tambahan (ZRAM LZ4, MGLRU, wakelocks, WQ efisien, OverlayFS, KALLSYMS_ALL)"
+      - name: "🧰 Config tambahan (LZ4, MGLRU, wakelocks, WQ, OverlayFS, KALLSYMS_ALL)"
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         run: |
           set -euo pipefail
           CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
           test -f "$CONFIG_FILE" || { echo "❌ $CONFIG_FILE tidak ada"; exit 1; }
-          if grep -q '^CONFIG_ZRAM=m' "$CONFIG_FILE"; then
-            echo "::warning::CONFIG_ZRAM=m (modul): default LZ4 hanya berlaku bila zram.ko hasil build ini dipakai; bila hanya Image yang di-flash, algoritma ZRAM mengikuti ROM"
-          fi
           set_y() {
             sed -i -E "/^(# )?$1[= ]/d" "$CONFIG_FILE"
             echo "$1=y" >> "$CONFIG_FILE"
@@ -1276,7 +1273,7 @@ jobs:
           set_y CONFIG_OVERLAY_FS
           set_y CONFIG_KALLSYMS
           set_y CONFIG_KALLSYMS_ALL
-          echo "✔ Config tambahan ditulis ke $CONFIG_FILE"
+          echo "✔ Config tambahan ditulis ke defconfig"
 
       - name: "⚙️ Configure kernel"
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
@@ -1538,11 +1535,10 @@ jobs:
               || fail "String bbr3 tidak ditemukan di Image"
           fi
           if [ -n "$CFG" ]; then
-            for sym in LRU_GEN LRU_GEN_ENABLED PM_WAKELOCKS WQ_POWER_EFFICIENT_DEFAULT OVERLAY_FS KALLSYMS_ALL CRYPTO_LZ4 ZRAM_DEF_COMP_LZ4; do
-              grep -q "^CONFIG_${sym}=y" "$CFG" || echo "::warning::CONFIG_${sym} tidak aktif di .config (dibuang Kconfig atau dependensi tidak terpenuhi)"
+            for sym in LRU_GEN LRU_GEN_ENABLED ZRAM_DEF_COMP_LZ4 PM_WAKELOCKS WQ_POWER_EFFICIENT_DEFAULT OVERLAY_FS KALLSYMS_ALL; do
+              grep -q "^CONFIG_${sym}=y" "$CFG" || echo "::warning::CONFIG_${sym} tidak aktif di .config"
             done
-            grep -E '^CONFIG_(ZRAM|ZRAM_DEF_COMP|LRU_GEN|LRU_GEN_ENABLED|PM_WAKELOCKS)=' "$CFG" || true
-            grep -q '^CONFIG_ZRAM=m' "$CFG" && echo "::warning::CONFIG_ZRAM=m: default LZ4 hanya efektif bila zram.ko hasil build ini dipakai"
+            grep -q '^CONFIG_ZRAM=m' "$CFG" && echo "ℹ️ ZRAM=m: default LZ4 hanya efektif bila zram.ko dari build ini dipakai"
           fi
           WW="${{ github.event.inputs.useWestwood }}"
           if [ "$WW" != "no" ] && [ -n "$CFG" ]; then
