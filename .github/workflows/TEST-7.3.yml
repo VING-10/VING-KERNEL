@@ -710,6 +710,40 @@ jobs:
             else
               echo "ℹ️ Hook manual tidak dipakai (patch=${HOOK_APPLIED}, simbol=${MANUAL_SYM:-tidak ada}); mengandalkan default root + kprobes"
             fi
+            # Kernel >= 6.8 dilarang memakai LSM hook untuk setuid (BakaSU menghentikan build).
+            # Matikan AUTO_SETUID_HOOK lalu pasang hook ksu_handle_setresuid manual di kernel/sys.c.
+            if grep -qE '^(config|menuconfig) KSU_MANUAL_HOOK_AUTO_SETUID_HOOK' drivers/kernelsu/Kconfig; then
+              sed -i -E '/^(# )?CONFIG_KSU_MANUAL_HOOK_AUTO_SETUID_HOOK[= ]/d' "$DEFCONFIG_PATH"
+              echo "# CONFIG_KSU_MANUAL_HOOK_AUTO_SETUID_HOOK is not set" >> "$DEFCONFIG_PATH"
+              echo "✔ AUTO_SETUID_HOOK dimatikan (kernel >= 6.8)"
+              python3 - "kernel/sys.c" <<'PYEOF'
+          import re, sys
+          p = sys.argv[1]
+          s = open(p, encoding="utf-8", errors="surrogateescape").read()
+          if "ksu_handle_setresuid" in s:
+              print("ℹ️ Hook setresuid sudah ada di kernel/sys.c")
+              sys.exit(0)
+          m = re.search(r"^SYSCALL_DEFINE3\(setresuid,.*$", s, re.M)
+          if not m:
+              print("❌ SYSCALL_DEFINE3(setresuid) tidak ditemukan di kernel/sys.c"); sys.exit(1)
+          tail = s[m.end():]
+          m2 = re.search(r"^([ \t]*)ksuid\s*=\s*make_kuid\(ns,\s*suid\);[ \t]*\n", tail, re.M)
+          if not m2 or m2.start() > 3000:
+              print("❌ Titik sisip hook setresuid tidak ditemukan, pasang manual"); sys.exit(1)
+          ind = m2.group(1)
+          hook = (ind + "#ifdef CONFIG_KSU_MANUAL_HOOK\n"
+                  + ind + "(void)ksu_handle_setresuid(ruid, euid, suid);\n"
+                  + ind + "#endif\n")
+          pos = m.end() + m2.end()
+          s = s[:pos] + hook + s[pos:]
+          decl = ("#ifdef CONFIG_KSU_MANUAL_HOOK\n"
+                  "extern int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid);\n"
+                  "#endif\n\n")
+          s = s[:m.start()] + decl + s[m.start():]
+          open(p, "w", encoding="utf-8", errors="surrogateescape").write(s)
+          print("✅ Hook ksu_handle_setresuid dipasang di kernel/sys.c")
+          PYEOF
+            fi
             for sym in $(grep -hE '^(config|menuconfig) KSU_[A-Z0-9_]*TRACEPOINT' drivers/kernelsu/Kconfig | awk '{print $2}' || true); do
               echo "# CONFIG_${sym} is not set" >> "$DEFCONFIG_PATH"
             done
