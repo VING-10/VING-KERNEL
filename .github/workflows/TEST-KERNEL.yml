@@ -120,6 +120,14 @@ on:
         options:
           - "yes"
           - "no"
+      useNomount:
+        description: "NoMount (metamodule path redirection) di varian ksu (yes = pasang NoMount built-in, no = tanpa NoMount)"
+        required: true
+        type: choice
+        default: "yes"
+        options:
+          - "yes"
+          - "no"
       susfsBranch:
         description: "Branch susfs4ksu (gitlab.com/simonpunk/susfs4ksu)"
         required: false
@@ -1016,6 +1024,23 @@ jobs:
           grep -E '^#define SUSFS_VERSION' include/linux/susfs.h || true
           echo "SUSFS_ON=yes" >> $GITHUB_ENV
 
+      - name: "🧲 Add NoMount (opsional, varian ksu)"
+        if: ${{ matrix.variant == 'ksu' && github.event.inputs.useNomount == 'yes' }}
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --retry-delay 3 -o "$RUNNER_TEMP/nomount_setup.sh" https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh
+          [ -s "$RUNNER_TEMP/nomount_setup.sh" ] || { echo "❌ Skrip setup NoMount kosong"; exit 1; }
+          bash "$RUNNER_TEMP/nomount_setup.sh"
+          test -f fs/nomount/Kconfig || { echo "❌ fs/nomount tidak terbentuk"; exit 1; }
+          grep -q 'CONFIG_NOMOUNT' fs/Makefile || { echo "❌ fs/Makefile belum memuat NoMount"; exit 1; }
+          grep -q 'fs/nomount/Kconfig' fs/Kconfig || { echo "❌ fs/Kconfig belum memuat NoMount"; exit 1; }
+          CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
+          sed -i '/^\(# \)\?CONFIG_NOMOUNT[= ]/d' "$CONFIG_FILE"
+          echo "CONFIG_NOMOUNT=y" >> "$CONFIG_FILE"
+          echo "NOMOUNT_ON=yes" >> $GITHUB_ENV
+          echo "✔ NoMount aktif (CONFIG_NOMOUNT=y)"
+
       - name: "🌐 Apply BBRv3"
         if: ${{ github.event.inputs.useBbrv3 == 'yes' }}
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
@@ -1365,7 +1390,7 @@ jobs:
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         run: |
           set -euo pipefail
-          VER="${LOCAL_VER_CLEAN:-}-$(date +'%Y-%m-%d')"
+          VER="${LOCAL_VER_CLEAN:-}"
           cat > scripts/setlocalversion << EOF
           #!/bin/sh
           # Cryo: fixed short localversion (ignore git tags/dirty)
@@ -1523,6 +1548,11 @@ jobs:
             strings out/dist/Image | grep -q 'kp_tune\.' || fail "kp_tune tidak ada di Image"
             echo "✔ Kprofiles aktif"
           fi
+          if [ "${{ matrix.variant }}" = "ksu" ] && [ "${{ github.event.inputs.useNomount }}" = "yes" ]; then
+            [ -n "$CFG" ] && grep -q '^CONFIG_NOMOUNT=y' "$CFG" || fail "CONFIG_NOMOUNT tidak aktif di .config"
+            find out -type f -name 'nomount.o' | grep -q . || fail "nomount.o tidak ikut terkompilasi ke kernel"
+            echo "✔ NoMount built-in: CONFIG_NOMOUNT=y dan nomount.o terkompilasi"
+          fi
           if [ "${{ github.event.inputs.useBbrv3 }}" = "yes" ]; then
             if [ -n "$CFG" ]; then
               grep -q '^CONFIG_TCP_CONG_BBR3=y' "$CFG" || fail "CONFIG_TCP_CONG_BBR3 tidak aktif di .config"
@@ -1626,7 +1656,7 @@ jobs:
           mkdir -p pkg
           cp out/dist/Image pkg/Image
           EXPECT=$(prebuilts/clang/host/linux-x86/clang-r450784e/bin/clang --version | grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+')
-          printf 'KSU_HASH=%s\nKSU_TAG=%s\nSUSFS=%s\nCLANG_CREDIT_LABEL="%s"\nCLANG_CREDIT_DETAIL="%s"\nCLANG_EXPECT="%s"\nBBR3=%s\nSRC_VERSION=%s\nSRC_URL=%s\nSRC_BRANCH=%s\n' "${KSU_HASH:-}" "${KSU_TAG:-}" "${SUSFS_ON:-no}" "${CLANG_CREDIT_LABEL:-}" "${CLANG_CREDIT_DETAIL:-}" "$EXPECT" "${BBR3_ON:-no}" "${SRC_VERSION:-}" "${SRC_URL:-}" "${SRC_BRANCH:-}" > pkg/info.env
+          printf 'KSU_HASH=%s\nKSU_TAG=%s\nSUSFS=%s\nCLANG_CREDIT_LABEL="%s"\nCLANG_CREDIT_DETAIL="%s"\nCLANG_EXPECT="%s"\nBBR3=%s\nNOMOUNT=%s\nSRC_VERSION=%s\nSRC_URL=%s\nSRC_BRANCH=%s\n' "${KSU_HASH:-}" "${KSU_TAG:-}" "${SUSFS_ON:-no}" "${CLANG_CREDIT_LABEL:-}" "${CLANG_CREDIT_DETAIL:-}" "$EXPECT" "${BBR3_ON:-no}" "${NOMOUNT_ON:-no}" "${SRC_VERSION:-}" "${SRC_URL:-}" "${SRC_BRANCH:-}" > pkg/info.env
 
       - name: "📤 Upload Image"
         uses: actions/upload-artifact@v6
@@ -1681,7 +1711,7 @@ jobs:
           git -C AnyKernel3 fetch -q --depth=1 https://github.com/topnotchfreaks/AnyKernel3 5f8f5be2b1ccd281b0b2d16166130933f3b696cb
           git -C AnyKernel3 checkout -q FETCH_HEAD
           find AnyKernel3 -type f -size +5M -not -path '*/.git/*' -print -delete
-          KSU_HASH=""; KSU_TAG=""; SUSFS="no"; BBR3="no"
+          KSU_HASH=""; KSU_TAG=""; SUSFS="no"; BBR3="no"; NOMOUNT="no"
           for s in $SOURCES; do
             for v in $VARIANTS; do
               D="parts/kernel-$s-$v"
@@ -1695,6 +1725,7 @@ jobs:
                 KSU_HASH=$(val "$D/info.env" KSU_HASH)
                 KSU_TAG=$(val "$D/info.env" KSU_TAG)
                 SUSFS=$(val "$D/info.env" SUSFS)
+                NOMOUNT=$(val "$D/info.env" NOMOUNT)
               fi
               [ "$(val "$D/info.env" BBR3)" = "yes" ] && BBR3="yes"
             done
@@ -1815,6 +1846,7 @@ jobs:
           case "$IN_GOV" in reflex|vorpal|both) credit "kusonekoworld-max (KonekoKernel-GKI / MomenToMoiX-Kernel-GKI): governor port & patches"; echo "Governor patches: https://github.com/kusonekoworld-max/KonekoKernel-GKI" >> AnyKernel3/CREDITS.txt ;; esac
           if [ -n "$KSU_HASH" ]; then credit "$ROOT_CREDIT"; echo "Root: $ROOT_URL" >> AnyKernel3/CREDITS.txt; fi
           [ "$SUSFS" = "yes" ] && credit "simonpunk: SUSFS"
+          [ "$NOMOUNT" = "yes" ] && credit "maxsteeel: NoMount"
           [ "$BBR3" = "yes" ] && credit "Google / WildKernels: BBRv3"
           [ "$IN_KPROFILES" = "yes" ] && credit "Dakkshesh (beakthoven): Kprofiles"
           [ "$IN_WESTWOOD" != "no" ] && credit "Saverio Mascolo dkk: TCP Westwood+"
@@ -1826,6 +1858,7 @@ jobs:
             echo "Packaging: https://github.com/osm0sis/AnyKernel3"
             echo "Baseband-guard: https://github.com/vc-teahouse/Baseband-guard"
             [ "$SUSFS" = "yes" ] && echo "SUSFS: https://gitlab.com/simonpunk/susfs4ksu"
+            [ "$NOMOUNT" = "yes" ] && echo "NoMount: https://github.com/maxsteeel/nomount"
             [ "$BBR3" = "yes" ] && echo "BBRv3: https://github.com/google/bbr (backport: https://github.com/WildKernels/kernel_patches)"
             [ "$IN_KPROFILES" = "yes" ] && echo "Kprofiles: https://github.com/beakthoven/Kprofiles"
             echo "Mentor / code cleanup: https://github.com/Codename-riho"
@@ -1850,6 +1883,7 @@ jobs:
             esac
           fi
           [ "$SUSFS" = "yes" ] && SUFFIX="${SUFFIX}_SUSFS"
+          [ "$NOMOUNT" = "yes" ] && SUFFIX="${SUFFIX}_NoMount"
           [ "$BBR3" = "yes" ] && SUFFIX="${SUFFIX}_BBRv3"
           ZIP_NAME="${ZIP_BASE}-Kernel${SUFFIX}_${BUILD_TIME}.zip"
           cd AnyKernel3
