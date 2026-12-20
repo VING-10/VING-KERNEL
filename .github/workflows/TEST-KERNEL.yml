@@ -45,6 +45,15 @@ on:
         required: true
         type: string
         default: "HiiHuu"
+      bannerStyle:
+        description: "Banner ASCII di installer: hiihuu | ving | no (matikan banner)"
+        required: false
+        type: choice
+        default: "hiihuu"
+        options:
+          - "hiihuu"
+          - "ving"
+          - "no"
       tickRate:
         description: "Kernel tick rate (Hz)"
         required: false
@@ -1646,6 +1655,7 @@ jobs:
       IN_KPROFILES: ${{ github.event.inputs.useKprofiles }}
       IN_WESTWOOD: ${{ github.event.inputs.useWestwood }}
       IN_GOV: ${{ github.event.inputs.useGovernor }}
+      IN_BANNER: ${{ github.event.inputs.bannerStyle }}
     steps:
       - name: "📥 Download Image"
         uses: actions/download-artifact@v7
@@ -1706,7 +1716,28 @@ jobs:
           sed -i "s/^kernel.string=.*/kernel.string=${NAME} Kernel/" AnyKernel3/anykernel.sh
           sed -i '/^device\.name[0-9]*=/d' AnyKernel3/anykernel.sh
           sed -i 's/^do\.devicecheck=.*/do.devicecheck=1\ndevice.name1=sapphire\ndevice.name2=sapphiren/' AnyKernel3/anykernel.sh
-          cat > AnyKernel3/banner << 'EOT'
+          case "${IN_BANNER:-hiihuu}" in
+            ving)
+              cat > AnyKernel3/banner << 'EOT'
+          ======================================
+
+          ██░░██░░██████░░██░░░░██░░████████░░░░
+          ██░░██░░░░██░░░░████░░██░░██░░░░░░░░░░
+          ██░░██░░░░██░░░░████░░██░░██░░████░░░░
+          ██░░██░░░░██░░░░██░░████░░██░░░░██░░░░
+          ██░░██░░░░██░░░░██░░████░░██░░░░██░░░░
+          ░░██░░░░██████░░██░░░░██░░████████░░░░
+
+                     K  E  R  N  E  L
+          ======================================
+          EOT
+              ;;
+            no)
+              # banner dimatikan: file banner dikosongkan (hanya satu baris kosong) agar update-binary tidak error
+              printf ' \n' > AnyKernel3/banner
+              ;;
+            *)
+              cat > AnyKernel3/banner << 'EOT'
           ======================================
 
           ██░░██░░░░░░░░░░██░░██░░░░░░░░░░░░░░░░
@@ -1719,10 +1750,16 @@ jobs:
                      K  E  R  N  E  L
           ======================================
           EOT
+              ;;
+          esac
           UBIN=AnyKernel3/META-INF/com/google/android/update-binary
           grep -q 'ui_printfile banner' "$UBIN" || { echo "❌ update-binary tidak mendukung file banner"; exit 1; }
-          grep -q '█' AnyKernel3/banner || { echo "❌ File banner kosong"; exit 1; }
-          echo "✔ Banner ASCII dipasang:"; cat AnyKernel3/banner
+          if [ "${IN_BANNER:-hiihuu}" = "no" ]; then
+            echo "ℹ️ Banner ASCII dimatikan (bannerStyle=no)"
+          else
+            grep -q '█' AnyKernel3/banner || { echo "❌ File banner kosong"; exit 1; }
+            echo "✔ Banner ASCII (${IN_BANNER:-hiihuu}) dipasang:"; cat AnyKernel3/banner
+          fi
           sed -i 's/^supported\.versions=.*/supported.versions=16 - 17/' AnyKernel3/anykernel.sh
           grep -qx 'supported.versions=16 - 17' AnyKernel3/anykernel.sh || { echo "❌ supported.versions tidak ditemukan"; exit 1; }
           cat > AnyKernel3/choose_kernel.sh << 'EOS'
