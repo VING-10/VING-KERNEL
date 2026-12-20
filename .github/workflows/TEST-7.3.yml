@@ -21,7 +21,7 @@
 #   - SUSFS  : patch resmi susfs4ksu baru sampai GKI android16-6.12
 #   - Governor reflex/vorpal: shim-nya khusus 5.10/5.15
 # =====================================================================
-name: "HiiHuu FirstKernel 7.3 Builder (sapphire)"
+name: " TEST 7.3 Builder (sapphire)"
 
 on:
   workflow_dispatch:
