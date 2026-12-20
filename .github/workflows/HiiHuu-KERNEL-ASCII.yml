@@ -1253,6 +1253,28 @@ jobs:
           ;; esac
           echo "✔ Governor ditambahkan: $GOV"
 
+      - name: "🧰 Config tambahan (LZ4, MGLRU, wakelocks, WQ, OverlayFS, KALLSYMS_ALL)"
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        run: |
+          set -euo pipefail
+          CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
+          test -f "$CONFIG_FILE" || { echo "❌ $CONFIG_FILE tidak ada"; exit 1; }
+          set_y() {
+            sed -i -E "/^(# )?$1[= ]/d" "$CONFIG_FILE"
+            echo "$1=y" >> "$CONFIG_FILE"
+          }
+          sed -i -E '/^(# )?CONFIG_ZRAM_DEF_COMP_[A-Z0-9_]+[= ]/d' "$CONFIG_FILE"
+          set_y CONFIG_CRYPTO_LZ4
+          set_y CONFIG_ZRAM_DEF_COMP_LZ4
+          set_y CONFIG_LRU_GEN
+          set_y CONFIG_LRU_GEN_ENABLED
+          set_y CONFIG_PM_WAKELOCKS
+          set_y CONFIG_WQ_POWER_EFFICIENT_DEFAULT
+          set_y CONFIG_OVERLAY_FS
+          set_y CONFIG_KALLSYMS
+          set_y CONFIG_KALLSYMS_ALL
+          echo "✔ Config tambahan ditulis ke defconfig"
+
       - name: "⚙️ Configure kernel"
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         run: |
@@ -1511,6 +1533,12 @@ jobs:
             strings out/dist/Image | grep -qx 'bbr3' \
               && echo "✔ BBRv3 terdeteksi di Image" \
               || fail "String bbr3 tidak ditemukan di Image"
+          fi
+          if [ -n "$CFG" ]; then
+            for sym in LRU_GEN LRU_GEN_ENABLED ZRAM_DEF_COMP_LZ4 PM_WAKELOCKS WQ_POWER_EFFICIENT_DEFAULT OVERLAY_FS KALLSYMS_ALL; do
+              grep -q "^CONFIG_${sym}=y" "$CFG" || echo "::warning::CONFIG_${sym} tidak aktif di .config"
+            done
+            grep -q '^CONFIG_ZRAM=m' "$CFG" && echo "ℹ️ ZRAM=m: default LZ4 hanya efektif bila zram.ko dari build ini dipakai"
           fi
           WW="${{ github.event.inputs.useWestwood }}"
           if [ "$WW" != "no" ] && [ -n "$CFG" ]; then
