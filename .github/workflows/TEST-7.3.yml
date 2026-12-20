@@ -108,7 +108,7 @@ on:
         description: "Kernel tick rate (Hz)"
         required: false
         type: choice
-        default: "250Hz"
+        default: "300Hz"
         options:
           - "default"
           - "100Hz"
@@ -1082,6 +1082,19 @@ jobs:
           sed -i -E '/^(# )?CONFIG_WERROR[= ]/d' "$DEFCONFIG_PATH"
           echo '# CONFIG_WERROR is not set' >> "$DEFCONFIG_PATH"
 
+      - name: "🪪 Paksa identitas build (KBUILD_BUILD_USER/HOST)"
+        run: |
+          set -euo pipefail
+          cd "$KDIR"
+          F=scripts/mkcompile_h
+          [ -f "$F" ] || { echo "❌ $F tidak ditemukan"; exit 1; }
+          # Sisipkan di baris ke-2 supaya menang atas env/argumen apa pun dari ci/build.sh
+          sed -i "1a KBUILD_BUILD_USER='${KBUILD_BUILD_USER}'\nKBUILD_BUILD_HOST='${KBUILD_BUILD_HOST}'" "$F"
+          head -n 4 "$F"
+          echo "✔ Identitas build dipaksa: ${KBUILD_BUILD_USER}@${KBUILD_BUILD_HOST}"
+          echo "ℹ️ Sumber lama di ci/build.sh (hanya info):"
+          grep -nE "KBUILD_BUILD_(USER|HOST)" "$GITHUB_WORKSPACE/src/ci/build.sh" || echo "(tidak ada)"
+
       - name: "🏗️ Build ${{ matrix.variant }}"
         run: |
           set +e
@@ -1232,8 +1245,8 @@ jobs:
             echo "::warning::Versi clang ($CV) tidak terlihat di string Linux version"
           fi
           echo "$LINE" | grep -qi 'dirty' && echo "::warning::String kernel mengandung 'dirty'"
-          echo "$LINE" | grep -qF "$KBUILD_BUILD_USER" && echo "✔ Build by: $KBUILD_BUILD_USER" \
-            || echo "::warning::KBUILD_BUILD_USER ($KBUILD_BUILD_USER) tidak terlihat di Image (ci/build.sh mungkin menimpanya)"
+          echo "$LINE" | grep -qF "${KBUILD_BUILD_USER}@${KBUILD_BUILD_HOST}" && echo "✔ Build by: ${KBUILD_BUILD_USER}@${KBUILD_BUILD_HOST}" \
+            || echo "::warning::KBUILD_BUILD_USER@HOST (${KBUILD_BUILD_USER}@${KBUILD_BUILD_HOST}) tidak terlihat di Image"
           if [ "$IN_BBR" = "bbr3" ]; then
             strings "$WORK/Image" | grep -qx 'bbr3' && echo "✔ BBRv3 terdeteksi di Image" \
               || echo "::warning::String bbr3 tidak ditemukan di Image (mungkin simbol tetap 'bbr')"
