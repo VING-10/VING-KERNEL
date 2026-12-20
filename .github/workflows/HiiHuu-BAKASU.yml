@@ -42,11 +42,6 @@ on:
         required: true
         type: string
         default: "gki"
-      kernelName:
-        description: "Nama kernel (dipakai di versi kernel, installer, dan nama zip) contoh: HiiHuu"
-        required: true
-        type: string
-        default: "HiiHuu"
       tickRate:
         description: "Kernel tick rate (Hz)"
         required: false
@@ -176,6 +171,7 @@ jobs:
       kernelDir: common_${{ github.event.inputs.kernelDevice }}
       kernelName: common
       WORK_DIR: ${{ github.workspace }}
+      LOCAL_VERSION: HiiHuu
       SRC_URL: ${{ (matrix.source == 'google' && 'https://android.googlesource.com/kernel/common') || (matrix.source == 'clo' && 'https://github.com/Codename-riho/Kernel_builder') || (matrix.source == 'saroj' && 'https://github.com/saroj-nokia/kernel_xiaomi_sapphire') || (matrix.source == 'angel' && 'https://github.com/The-Angel-Place-Sapphire/kernel_xiaomi_sapphire') || github.event.inputs.kernelSourceURL }}
       SRC_BRANCH: ${{ ((github.event.inputs.kernelSource != 'both' || matrix.source == 'google') && github.event.inputs.kernelBranch) || (matrix.source == 'google' && 'android13-5.15-lts') || (matrix.source == 'clo' && 'GKICA') || ((matrix.source == 'saroj' || matrix.source == 'angel') && 'lineage-23.2') || '' }}
 
@@ -1107,14 +1103,89 @@ jobs:
             esac
           fi
 
-      - name: "🧹 Hapus suffix -dirty"
-        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+      - name: "🧩 Configure patches"
+        working-directory: ${{ env.kernelDir }}/${{ env.kernelName }}
         run: |
-          set -euo pipefail
-          F=scripts/setlocalversion
-          sed -i 's/-maybe-dirty//g; s/-dirty//g' "$F"
-          sh -n "$F" || { echo "❌ setlocalversion rusak setelah diedit"; exit 1; }
-          echo "✔ -dirty dihapus dari setlocalversion"
+          CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_NAME }}"
+
+          # Fix localversion
+          sed -i 's/CONFIG_LOCALVERSION_AUTO=y/# CONFIG_LOCALVERSION_AUTO is not set/g' "$CONFIG_FILE" || true
+          echo "CONFIG_LOCALVERSION=\"${{ env.LOCAL_VERSION }}\"" >> "$CONFIG_FILE"
+
+          apply_patch() {
+            local url="$1" name file
+
+            name=$(basename "$url"); file="/tmp/$name"
+            curl -fsSL --retry 3 -o "$file" "$url" || { echo "::error::Gagal unduh $name"; exit 1; }
+
+            if patch -p1 -R --dry-run -s -f < "$file" >/dev/null 2>&1; then
+              echo "✅ Sudah terpasang, dilewati: $name"
+            elif patch -p1 --dry-run -s -f < "$file" >/dev/null 2>&1; then
+              patch -p1 -s --batch --no-backup-if-mismatch < "$file"
+              echo "✅ Berhasil dipasang: $name"
+            else
+              echo "::error::Patch tidak cocok: $name"
+              patch -p1 --dry-run --batch < "$file" || true
+              exit 1
+            fi
+
+            rm -f "$file"
+          }
+
+          # Mengikuti upstream (branch main)
+          TN_REF="main"
+
+          while read -r p; do
+            [ -n "$p" ] || continue
+            apply_patch "$p"
+          done < <(printf '%s\n' \
+            "https://raw.githubusercontent.com/topnotchfreaks/kernel_patches/${TN_REF}/0001-scripts-Don-t-append-and-dirty-to-localversion.patch" \
+            "https://raw.githubusercontent.com/topnotchfreaks/kernel_patches/${TN_REF}/0001-scripts-do-not-ship-full-auto_localversion.patch")
+
+      - name: "✍️ Set kernel identity (localversion + build by/host)"
+        working-directory: ${{ env.kernelDir }}/${{ env.kernelName }}
+        run: |
+          # ── Localversion pendek tetap (abaikan git tag/dirty) ──
+          VER="${{ env.LOCAL_VERSION }}-${{ env.BUILD_TIME }}"
+          cat > scripts/setlocalversion << EOF
+          #!/bin/sh
+          # Cryo: fixed short localversion (ignore git tags/dirty)
+          printf '%s' "$VER"
+          EOF
+          chmod +x scripts/setlocalversion
+          rm -f .scmversion localversion*
+          echo "Localversion: $VER"
+
+          # ── Compile by/host ──
+          BY_VAL="HiiHuu-Bonnie"
+          HOST_VAL="GitHub-Ubuntu"
+          F=scripts/mkcompile_h
+          [ -f "$F" ] || { echo "::error::$F tidak ditemukan"; exit 1; }
+
+          # $1 = BY|HOST, $2 = nilai yang diinginkan
+          set_identity() {
+            local key="LINUX_COMPILE_$1" val="$2"
+            local want="^[[:space:]]*${key}=\"${val}\"\$"
+
+            grep -qE "^[[:space:]]*${key}=" "$F" \
+              || { echo "::error::${key} tidak ada di $F"; exit 1; }
+
+            if grep -qE "$want" "$F"; then
+              echo "⏭️ ${key} sudah \"${val}\", dilewati"
+              return 0
+            fi
+
+            sed -i -E "s/^([[:space:]]*)${key}=.*/\1${key}=\"${val}\"/" "$F"
+            grep -qE "$want" "$F" \
+              || { echo "::error::Gagal mengubah ${key}"; exit 1; }
+            echo "✅ ${key} diubah ke \"${val}\""
+          }
+
+          set_identity BY   "$BY_VAL"
+          set_identity HOST "$HOST_VAL"
+
+          # Bukti hasil akhir
+          grep -nE "LINUX_COMPILE_(BY|HOST)" "$F"
 
       - name: "🔍 Cek KERNELRELEASE (deteksi dini)"
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
