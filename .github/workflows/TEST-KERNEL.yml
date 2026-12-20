@@ -106,7 +106,7 @@ on:
         description: "NoMount (metamodule path redirection) di varian ksu (yes = pasang NoMount built-in, no = tanpa NoMount)"
         required: true
         type: choice
-        default: "yes"
+        default: "no"
         options:
           - "yes"
           - "no"
