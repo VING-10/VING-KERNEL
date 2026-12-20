@@ -94,24 +94,6 @@ on:
         required: false
         type: string
         default: ""
-      ksuSignature:
-        description: "(Khusus FinaSU) Override signature manager, format size:hash (kosong = otomatis dari APK manager rilis resmi)"
-        required: false
-        type: string
-        default: ""
-      managerApkUrl:
-        description: "(Khusus FinaSU) URL APK manager (opsional, isi jika memakai manager selain rilis resmi; dipakai untuk membaca signature)"
-        required: false
-        type: string
-        default: ""
-      requirePreinit:
-        description: "(Khusus FinaSU) Wajibkan preinit (KSU_REQUIRE_PREINIT=1, sesuai dokumentasi resmi). Pilih no hanya jika build gagal karena header UAPI"
-        required: true
-        type: choice
-        default: "yes"
-        options:
-          - "yes"
-          - "no"
       useSusfs:
         description: "SUSFS di varian ksu (yes = SUSFS inline hook, no = tanpa SUSFS: hook tracepoint/kprobes sesuai root)"
         required: true
@@ -128,11 +110,6 @@ on:
         options:
           - "yes"
           - "no"
-      susfsBranch:
-        description: "Branch susfs4ksu (gitlab.com/simonpunk/susfs4ksu)"
-        required: false
-        type: string
-        default: "gki-android13-5.15"
       clangProvider:
         description: "Sumber Clang (slimllvm = Slim LLVM resmi kernel.org, versi stabil terbaru)"
         required: true
@@ -145,18 +122,8 @@ on:
           - "zyc"
           - "weebx"
           - "slimllvm"
-      aospClangBranch:
-        description: "Branch prioritas Google AOSP Clang (jika clangProvider = aosp)"
-        required: false
-        type: string
-        default: "main"
-      aospClangRev:
-        description: "Revisi AOSP Clang (kosong = otomatis tertinggi; contoh: clang-r614150)"
-        required: false
-        type: string
-        default: ""
-      customClangUrl:
-        description: "Direct URL arsip Clang (.tar.gz / .tar.zst) - opsional, isi jika ingin override URL preset"
+      clangOption:
+        description: "Opsi tambahan Clang, pisah spasi: nama-branch (AOSP, mis. main) | clang-rNNNN (revisi AOSP) | https://... (URL arsip .tar.gz/.tar.zst untuk provider non-AOSP). Kosong = otomatis"
         required: false
         type: string
         default: ""
@@ -412,11 +379,19 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           IN_PROVIDER: ${{ github.event.inputs.clangProvider }}
-          IN_AOSP_BRANCH: ${{ github.event.inputs.aospClangBranch }}
-          IN_AOSP_REV: ${{ github.event.inputs.aospClangRev }}
-          IN_CUSTOM_URL: ${{ github.event.inputs.customClangUrl }}
+          IN_CLANG_OPT: ${{ github.event.inputs.clangOption }}
         run: |
           set -euo pipefail
+          IN_AOSP_BRANCH=""; IN_AOSP_REV=""; IN_CUSTOM_URL=""
+          set -f
+          for t in ${IN_CLANG_OPT:-}; do
+            case "$t" in
+              http://*|https://*) IN_CUSTOM_URL="$t" ;;
+              clang-r*) IN_AOSP_REV="$t" ;;
+              *) IN_AOSP_BRANCH="$t" ;;
+            esac
+          done
+          set +f
           PROVIDER="${IN_PROVIDER:-aosp}"
           CLANG_ROOT="$WORK_DIR/prebuilts/clang/host/linux-x86"
           CLANG_DIR="$CLANG_ROOT/clang-r450784e"
@@ -670,8 +645,6 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           IN_KSU_REPO: ${{ github.event.inputs.ksuRepo }}
           IN_KSU_REF: ${{ github.event.inputs.ksuRef }}
-          IN_KSU_SIGNATURE: ${{ github.event.inputs.ksuSignature }}
-          IN_MANAGER_APK_URL: ${{ github.event.inputs.managerApkUrl }}
         run: |
           set -euo pipefail
           KSU_REPO="${IN_KSU_REPO:-LyraVoid/FinaSU}"
@@ -720,7 +693,7 @@ jobs:
           if [ -n "$SIG" ]; then
             case "$SIG" in
               ?*:?*) SIZE="${SIG%%:*}"; HASH="${SIG#*:}" ;;
-              *) echo "❌ ksuSignature harus berformat size:hash"; exit 1 ;;
+              *) echo "❌ signature harus berformat size:hash"; exit 1 ;;
             esac
           fi
           SIG_SRC="override manual"
@@ -938,8 +911,6 @@ jobs:
       - name: "🧬 Apply SUSFS (inline hook, semua root)"
         if: ${{ matrix.variant == 'ksu' && github.event.inputs.useSusfs == 'yes' }}
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
-        env:
-          IN_SUSFS_BRANCH: ${{ github.event.inputs.susfsBranch }}
         run: |
           set -euo pipefail
           SUSFS_BRANCH="${IN_SUSFS_BRANCH:-gki-android13-5.15}"
@@ -1452,9 +1423,7 @@ jobs:
           set -o pipefail
           KSU_ARGS=()
           if [ "${{ matrix.variant }}" = "ksu" ] && [ "${{ github.event.inputs.rootType }}" = "finasu" ]; then
-            if [ "${{ github.event.inputs.requirePreinit }}" = "yes" ]; then
-              KSU_ARGS+=(KSU_REQUIRE_PREINIT=1)
-            fi
+            KSU_ARGS+=(KSU_REQUIRE_PREINIT=1)
             if [ -n "${KSU_EXPECTED_SIZE:-}" ] && [ -n "${KSU_EXPECTED_HASH:-}" ]; then
               KSU_ARGS+=(
                 KSU_EXPECTED_SIZE="$KSU_EXPECTED_SIZE"
