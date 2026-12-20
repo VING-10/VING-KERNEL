@@ -1,4 +1,4 @@
-name: "HiiHuu Kernel Builder (FinaSU / BakaSU / KernelSU-Next)"
+name: "VING-HIHU"
 
 env:
   OUT_DIR: "out"
