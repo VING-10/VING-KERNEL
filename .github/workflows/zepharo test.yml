@@ -230,7 +230,7 @@ jobs:
           fi
           echo "✔ Source : ${SRC_URL} @ ${SRC_BRANCH:-<default repo>} (pilihan: ${IN_SOURCE}, build: ${{ matrix.source }})"
           if [ "${{ matrix.source }}" = "zepharo" ]; then
-            echo "ℹ️ Mode Zepharo: sublevel tidak dicek, BBRv3 dipasang hanya jika belum ada di source, Kprofiles tambahan dilewati (sudah ada di source), BBG dilewati jika sudah ada"
+            echo "ℹ️ Mode Zepharo: BBRv3 dipasang hanya jika belum ada di source, Kprofiles tambahan dilewati (sudah ada di source), BBG dilewati jika sudah ada"
             echo "ℹ️ Saran build pertama: buildKSU=both (noksu tetap jalan walau varian ksu gagal)"
           fi
           echo "✔ Root   : ${ROOT_TYPE} (dipakai pada varian ksu)"
