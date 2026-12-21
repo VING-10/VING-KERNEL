@@ -31,11 +31,6 @@ on:
         required: false
         type: string
         default: ""
-      requireSublevel:
-        description: "Wajib SUBLEVEL 5.15.x untuk google/custom (227 = rilis terakhir upstream). Kosong = tidak dicek. Diabaikan untuk clo, saroj, angel, dan zepharo"
-        required: false
-        type: string
-        default: "227"
       kernelDevice:
         description: "Device (used for defconfig)"
         required: true
@@ -146,7 +141,7 @@ on:
           - "tersedia"
           - "default"
       useKprofiles:
-        description: "Tambah Kprofiles (kerangka profil, tanpa auto)"
+        description: "Tambah Kprofiles (kerangka profil, tanpa auto). Otomatis dimatikan untuk zepharo (source-nya sudah punya Kprofiles sendiri)"
         required: false
         type: choice
         default: "no"
@@ -235,6 +230,7 @@ jobs:
           fi
           echo "✔ Source : ${SRC_URL} @ ${SRC_BRANCH:-<default repo>} (pilihan: ${IN_SOURCE}, build: ${{ matrix.source }})"
           if [ "${{ matrix.source }}" = "zepharo" ]; then
+            [ "${{ github.event.inputs.useKprofiles }}" = "yes" ] && echo "⚠️ useKprofiles=yes diabaikan untuk Zepharo (Kprofiles bawaan source dipakai, tidak ditambah dari luar)"
             echo "ℹ️ Mode Zepharo: sublevel tidak dicek, BBRv3 dipasang hanya jika belum ada di source, Kprofiles tambahan dilewati (sudah ada di source), BBG dilewati jika sudah ada"
             echo "ℹ️ Saran build pertama: buildKSU=both (noksu tetap jalan walau varian ksu gagal)"
           fi
@@ -274,7 +270,6 @@ jobs:
       - name: "🔖 Cek versi source kernel"
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         env:
-          IN_REQ_SUBLEVEL: ${{ github.event.inputs.requireSublevel }}
           IN_SRC_URL: ${{ env.SRC_URL }}
           IN_SRC_BRANCH: ${{ env.SRC_BRANCH }}
           IN_SOURCE: ${{ matrix.source }}
@@ -302,28 +297,6 @@ jobs:
           if [ "$V.$P" != "${KERNEL_VERSION}" ]; then
             echo "❌ Workflow ini khusus ${KERNEL_VERSION}, source ini ${V}.${P}"
             exit 1
-          fi
-          REQ=$(printf '%s' "${IN_REQ_SUBLEVEL:-}" | tr -d '[:space:]')
-          REQ="${REQ#${V}.${P}.}"
-          if { [ "${IN_SOURCE:-google}" = "clo" ] || [ "${IN_SOURCE:-google}" = "saroj" ] || [ "${IN_SOURCE:-google}" = "angel" ] || [ "${IN_SOURCE:-google}" = "zepharo" ]; } && [ -n "$REQ" ]; then
-            echo "ℹ️ Source ${IN_SOURCE}: requireSublevel (${REQ}) dilewati, versi terbaru di branch dipakai apa adanya (${SRC_VERSION})"
-            REQ=""
-          fi
-          if [ -n "$REQ" ]; then
-            case "$REQ" in
-              *[!0-9]*) echo "❌ requireSublevel harus angka, contoh 227"; exit 1 ;;
-            esac
-            if [ "$S" != "$REQ" ]; then
-              echo "❌ Source ini ${V}.${P}.${S}, bukan ${V}.${P}.${REQ}."
-              echo "   Kosongkan requireSublevel untuk tetap memakai versi ini, atau isi kernelBranch dengan tag/branch yang sudah ${V}.${P}.${REQ}."
-              if printf '%s' "$IN_SRC_URL" | grep -qi 'googlesource.com'; then
-                echo "ℹ️ Tag android13-${V}.${P}.* terbaru di source ini:"
-                git ls-remote --tags --refs "$IN_SRC_URL" "android13-${V}.${P}.*" 2>/dev/null \
-                  | awk '{sub("refs/tags/","",$2); print "   " $2}' | sort -V | tail -n8 || true
-              fi
-              exit 1
-            fi
-            echo "✔ SUBLEVEL sesuai: ${V}.${P}.${REQ}"
           fi
 
       - name: "🩹 Fixup CLO"
@@ -959,12 +932,17 @@ jobs:
           PATCH=$(ls "$KP"/50_add_susfs_in_*.patch 2>/dev/null | head -n1 || true)
           [ -n "$PATCH" ] || { echo "❌ Patch 50_add_susfs_in_* tidak ada, isi $KP:"; ls "$KP"; exit 1; }
           echo "✔ Patch SUSFS: $PATCH"
+          ALREADY=0
+          if patch -p1 -R --dry-run -s -f < "$PATCH" >/dev/null 2>&1; then
+            ALREADY=1
+            echo "ℹ️ Patch SUSFS sudah terpasang di source, patch dilewati (file & config tetap disiapkan)"
+          fi
           STAT_ADAPT=0
-          if perl -0ne 'exit(!/\terror = vfs_getattr\(&path, stat, request_mask, flags\);\n\tif \(error\)\n\t\tgoto out_path;\n/)' fs/stat.c; then
+          if [ "$ALREADY" = 0 ] && perl -0ne 'exit(!/\terror = vfs_getattr\(&path, stat, request_mask, flags\);\n\tif \(error\)\n\t\tgoto out_path;\n/)' fs/stat.c; then
             perl -0pi -e 's/(\terror = vfs_getattr\(&path, stat, request_mask, flags\);\n)\tif \(error\)\n\t\tgoto out_path;\n/$1/' fs/stat.c
             STAT_ADAPT=1
           fi
-          if ! patch -p1 --no-backup-if-mismatch < "$PATCH"; then
+          if [ "$ALREADY" = 0 ] && ! patch -p1 --no-backup-if-mismatch < "$PATCH"; then
             echo "❌ Patch SUSFS gagal. Hunk yang ditolak:"
             for r in $(find . -name '*.rej' | sort); do echo "----- $r"; cat "$r"; done
             exit 1
@@ -1035,7 +1013,7 @@ jobs:
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         run: |
           set -euo pipefail
-          if [ -f net/ipv4/tcp_bbr3.c ]; then
+          if [ -f net/ipv4/tcp_bbr3.c ] || grep -q 'TCP_CONG_BBR3' net/ipv4/Kconfig; then
             echo "✔ BBRv3 sudah ada di source, patch dilewati (config tetap dipaksa)"
           else
           PATCH_REF=70c394f16d82b0f85a4f07617630d82dde6d203c
@@ -1248,6 +1226,7 @@ jobs:
             curl -fsSL --retry 3 -o "kernel/sched/${1##*/}" "$BASE/$1"
             echo "$2  kernel/sched/${1##*/}" | sha256sum -c -
           }
+          has_gov() { grep -q "^config CPU_FREQ_GOV_${1^^}\$" drivers/cpufreq/Kconfig; }
           add_gov() {
             local up="${1^^}"
             echo "obj-\$(CONFIG_CPU_FREQ_GOV_$up) += cpufreq_$1.o" >> kernel/sched/Makefile
@@ -1256,10 +1235,19 @@ jobs:
             echo "CONFIG_CPU_FREQ_GOV_$up=y" >> "$CFG"
           }
           case "$GOV" in reflex|both)
+            if has_gov reflex; then
+              echo "ℹ️ Governor reflex sudah ada di source, hanya diaktifkan"
+              echo "CONFIG_CPU_FREQ_GOV_REFLEX=y" >> "$CFG"
+            else
             fetch reflex/cpufreq_reflex.c dda6df62601e6e695bb476437cd2bfb7109b8e7fc7bd86e851934367157c8a8c
             add_gov reflex
+            fi
           ;; esac
           case "$GOV" in vorpal|both)
+            if has_gov vorpal; then
+              echo "ℹ️ Governor vorpal sudah ada di source, hanya diaktifkan"
+              echo "CONFIG_CPU_FREQ_GOV_VORPAL=y" >> "$CFG"
+            else
             fetch vorpal/cpufreq_vorpal.c be8fd4db383027e2ab78f85c3f3c698862c7cfc73a9c74199139fe5a824c949c
             fetch vorpal/rfx_gki510_compat.c 979bc03cb15e489deb804fa66487afece465417e2d3ae45dd9a39f9b9c13bb90
             sed -i 's/u = sched_cpu_util(cpu, max_cap);/u = effective_cpu_util(cpu, cpu_util_cfs(rq), max_cap, FREQUENCY_UTIL, NULL);/' kernel/sched/rfx_gki510_compat.c
@@ -1268,6 +1256,7 @@ jobs:
             echo 'obj-$(CONFIG_CPU_FREQ_GOV_VORPAL) += rfx_gki510_compat.o' >> kernel/sched/Makefile
             perl -0pi -e 's/(vorpal_gov_init\(void\)\n\{\n\tint ret;\n)/$1\tbool input_ok;\n/; s/if \(input_register_handler\(&rfx_input_handler\)\)\n/input_ok = !input_register_handler(&rfx_input_handler);\n\tif (!input_ok)\n/; s/\t\tinput_unregister_handler\(&rfx_input_handler\);\n(\t\tcancel_delayed_work_sync)/\t\tif (input_ok)\n\t\t\tinput_unregister_handler(&rfx_input_handler);\n$1/' kernel/sched/cpufreq_vorpal.c
             [ "$(grep -c 'input_ok' kernel/sched/cpufreq_vorpal.c)" -ge 4 ] || { echo "❌ Fix input handler Vorpal gagal"; exit 1; }
+            fi
           ;; esac
           echo "✔ Governor ditambahkan: $GOV"
 
@@ -1535,7 +1524,7 @@ jobs:
           elif [ "$OPT" = "O2" ]; then
             check_opt O2 O3
           fi
-          if [ "${{ github.event.inputs.useKprofiles }}" = "yes" ]; then
+          if [ "${{ github.event.inputs.useKprofiles }}" = "yes" ] && [ "${{ matrix.source }}" != "zepharo" ]; then
             [ -n "$CFG" ] && grep -q '^CONFIG_KPROFILES=y' "$CFG" || fail "CONFIG_KPROFILES tidak aktif di .config"
             strings out/dist/Image | grep -q 'kp_tune\.' || fail "kp_tune tidak ada di Image"
             echo "✔ Kprofiles aktif"
@@ -1666,7 +1655,7 @@ jobs:
       IN_KSU_REPO: ${{ github.event.inputs.ksuRepo }}
       IN_SOURCE: ${{ github.event.inputs.kernelSource }}
       IN_VARIANT: ${{ github.event.inputs.buildKSU }}
-      IN_KPROFILES: ${{ github.event.inputs.useKprofiles }}
+      IN_KPROFILES: ${{ (github.event.inputs.kernelSource == 'zepharo' && 'no') || github.event.inputs.useKprofiles }}
       IN_WESTWOOD: ${{ github.event.inputs.useWestwood }}
       IN_GOV: ${{ github.event.inputs.useGovernor }}
     steps:
