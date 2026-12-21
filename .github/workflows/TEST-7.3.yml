@@ -1,36 +1,1411 @@
-# This is a basic workflow to help you get started with Actions
+# =====================================================================
+# VING KERNEL BUILDER 7.3 - Redmi Note 13 4G (sapphire/sapphiren)
+#
+#  Source : Angelpro09xd/FirstKernel-4-Sapphire (branch FirstKernel-7.3)
+#  VARIAN :
+#   noksu = tanpa root (uji dulu)
+#   ksu   = pakai root pilihan rootType (ksunext | bakasu | finasu)
+#   both  = noksu + ksu
+#
+#  Fitur (urutan dan gaya sama dengan VING KERNEL BUILDER 5.15):
+#   - pilihan LTO thin | full, swap menyesuaikan, verifikasi LTO di .config
+#   - validasi kernelName, ringkasan konfigurasi
+#   - config tambahan (LZ4 zram, MGLRU, wakelocks, WQ, OverlayFS, dll)
+#   - pilihan root KernelSU-Next / BakaSU / FinaSU
+#   - BBRv3 (CachyOS 7.3/bbr3), TCP Westwood+
+#   - BBG, tick rate, optimasi compiler
+#   - Kprofiles dan NoMount (opsional, eksperimental)
+#   - identitas kernel (build user/host, localversion bersih opsional)
+#   - device check di installer, verifikasi Image + SHA256 zip
+#
+#  TIDAK dibawa (belum ada dukungan untuk kernel 7.x):
+#   - SUSFS  : patch resmi susfs4ksu baru sampai GKI android16-6.12
+#   - Governor reflex/vorpal: shim-nya khusus 5.10/5.15
+# =====================================================================
+name: "VING KERNEL BUILDER 7.3"
 
-name: CI
-
-# Controls when the workflow will run
 on:
-  # Triggers the workflow on push or pull request events but only for the "main" branch
-  push:
-    branches: [ "main" ]
-  pull_request:
-    branches: [ "main" ]
-
-  # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
+    inputs:
+      repoUrl:
+        description: "Repo source FirstKernel"
+        required: true
+        type: string
+        default: "https://github.com/Angelpro09xd/FirstKernel-4-Sapphire"
+      repoBranch:
+        description: "Branch source (README: FirstKernel-7.3)"
+        required: true
+        type: string
+        default: "FirstKernel-7.3"
+      variant:
+        description: "Varian: noksu | ksu | both"
+        required: true
+        type: choice
+        default: "noksu"
+        options:
+          - "noksu"
+          - "ksu"
+          - "both"
+      rootType:
+        description: "Root untuk varian ksu: ksunext (teruji) | bakasu | finasu (eksperimental)"
+        required: true
+        type: choice
+        default: "ksunext"
+        options:
+          - "ksunext"
+          - "bakasu"
+          - "finasu"
+      kernelName:
+        description: "Nama kernel (dipakai di nama zip dan installer)"
+        required: true
+        type: string
+        default: "VING"
+      ksuRepo:
+        description: "Repo root (kosong = bawaan: ksunext rifsxd/KernelSU-Next | bakasu Baka-SU/BakaSU | finasu LyraVoid/FinaSU)"
+        required: false
+        type: string
+        default: ""
+      ksuRef:
+        description: "Branch/tag/commit root (kosong = bawaan: ksunext next | bakasu main | finasu rilis stabil terbaru)"
+        required: false
+        type: string
+        default: ""
+      clangProvider:
+        description: "Sumber Clang (README repo memakai AOSP clang-r584948c)"
+        required: true
+        type: choice
+        default: "aosp"
+        options:
+          - "aosp"
+          - "greenforce"
+          - "neutron"
+          - "zyc"
+          - "weebx"
+          - "slimllvm"
+      clangOption:
+        description: "Opsi Clang, pisah spasi: nama-branch AOSP (main) | clang-rNNNN (revisi AOSP) | https://... (URL arsip). Kosong = revisi tertinggi otomatis"
+        required: false
+        type: string
+        default: "main clang-r584948c"
+      buildToolsRepo:
+        description: "Repo kernel-build-tools (berisi linux_musl-x86/bin)"
+        required: false
+        type: string
+        default: "https://android.googlesource.com/kernel/prebuilts/build-tools"
+      buildToolsRef:
+        description: "Branch/tag kernel-build-tools (kosong = branch bawaan repo)"
+        required: false
+        type: string
+        default: ""
+      useBbg:
+        description: "Baseband-guard (BBG): LSM pelindung partisi baseband/boot"
+        required: true
+        type: choice
+        default: "yes"
+        options:
+          - "yes"
+          - "no"
+      tickRate:
+        description: "Kernel tick rate (Hz)"
+        required: false
+        type: choice
+        default: "300Hz"
+        options:
+          - "default"
+          - "100Hz"
+          - "250Hz"
+          - "300Hz"
+          - "1000Hz"
+      optimizationLevel:
+        description: "Compiler optimization level"
+        required: false
+        type: choice
+        default: "O2"
+        options:
+          - "default"
+          - "O2"
+          - "O3"
+          - "Os"
+      ltoMode:
+        description: "Mode LTO: thin (bawaan, cepat, hemat RAM) | full (lebih lambat dan boros RAM, jalankan satu build dulu untuk uji)"
+        required: true
+        type: choice
+        default: "thin"
+        options:
+          - "thin"
+          - "full"
+      bbrVersion:
+        description: "TCP BBR: bbr3 (CachyOS 7.3/bbr3) | bbr | no"
+        required: true
+        type: choice
+        default: "bbr3"
+        options:
+          - "bbr3"
+          - "bbr"
+          - "no"
+      useWestwood:
+        description: "TCP Westwood+: no | tersedia | default"
+        required: false
+        type: choice
+        default: "tersedia"
+        options:
+          - "no"
+          - "tersedia"
+          - "default"
+      extraConfig:
+        description: "Config tambahan: LZ4 zram, MGLRU, wakelocks, WQ power efficient, OverlayFS, KALLSYMS_ALL"
+        required: false
+        type: choice
+        default: "yes"
+        options:
+          - "yes"
+          - "no"
+      useKprofiles:
+        description: "Kprofiles (kerangka profil, tanpa auto) - EKSPERIMENTAL di 7.3"
+        required: false
+        type: choice
+        default: "no"
+        options:
+          - "no"
+          - "yes"
+      useNomount:
+        description: "NoMount (metamodule path redirection) di varian ksu - EKSPERIMENTAL di 7.3, versi modul harus sama dengan driver kernel"
+        required: false
+        type: choice
+        default: "no"
+        options:
+          - "no"
+          - "yes"
+      cleanLocalversion:
+        description: "uname -r bersih: akhiran -<kernelName>, tanpa -dirty/git hash (aman dicoba, tapi ubah KERNELRELEASE)"
+        required: false
+        type: choice
+        default: "no"
+        options:
+          - "no"
+          - "yes"
+      deviceCheck:
+        description: "Installer hanya mau jalan di sapphire/sapphiren"
+        required: false
+        type: choice
+        default: "yes"
+        options:
+          - "yes"
+          - "no"
+      repackZip:
+        description: "Ganti nama zip + kernel.string + CREDITS.txt (no = zip asli dari repo)"
+        required: true
+        type: choice
+        default: "yes"
+        options:
+          - "yes"
+          - "no"
 
-# A workflow run is made up of one or more jobs that can run sequentially or in parallel
+permissions:
+  contents: read
+
 jobs:
-  # This workflow contains a single job called "build"
   build:
-    # The type of runner that the job will run on
-    runs-on: ubuntu-latest
+    name: "Build ${{ matrix.variant }}"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(github.event.inputs.variant == 'both' && '["noksu","ksu"]' || format('["{0}"]', github.event.inputs.variant)) }}
+    env:
+      VARIANT: ${{ matrix.variant }}
+      ROOT_TYPE: ${{ github.event.inputs.rootType }}
+      IN_NAME: ${{ github.event.inputs.kernelName }}
+      IN_REPO: ${{ github.event.inputs.repoUrl }}
+      IN_BRANCH: ${{ github.event.inputs.repoBranch }}
+      IN_KSU_REPO: ${{ github.event.inputs.ksuRepo }}
+      IN_KSU_REF: ${{ github.event.inputs.ksuRef }}
+      IN_TOOLS_REPO: ${{ github.event.inputs.buildToolsRepo }}
+      IN_TOOLS_REF: ${{ github.event.inputs.buildToolsRef }}
+      IN_REPACK: ${{ github.event.inputs.repackZip }}
+      IN_BBR: ${{ github.event.inputs.bbrVersion }}
+      IN_BBG: ${{ github.event.inputs.useBbg }}
+      IN_TICK: ${{ github.event.inputs.tickRate }}
+      IN_OPT: ${{ github.event.inputs.optimizationLevel }}
+      IN_LTO: ${{ github.event.inputs.ltoMode }}
+      IN_WESTWOOD: ${{ github.event.inputs.useWestwood }}
+      IN_EXTRA: ${{ github.event.inputs.extraConfig }}
+      IN_KPROFILES: ${{ github.event.inputs.useKprofiles }}
+      IN_NOMOUNT: ${{ github.event.inputs.useNomount }}
+      IN_CLEANLV: ${{ github.event.inputs.cleanLocalversion }}
+      IN_DEVCHECK: ${{ github.event.inputs.deviceCheck }}
+      KBUILD_BUILD_USER: HiiHuu
+      KBUILD_BUILD_HOST: GitHub-Ubuntu
 
-    # Steps represent a sequence of tasks that will be executed as part of the job
     steps:
-      # Checks-out your repository under $GITHUB_WORKSPACE, so your job can access it
-      - uses: actions/checkout@v4
-
-      # Runs a single command using the runners shell
-      - name: Run a one-line script
-        run: echo Hello, world!
-
-      # Runs a set of commands using the runners shell
-      - name: Run a multi-line script
+      - name: "🧪 Validasi input"
         run: |
-          echo Add other actions to build,
-          echo test, and deploy your project.
+          set -uo pipefail
+          RAW="${IN_NAME:-}"
+          NAME=$(printf '%s' "$RAW" | perl -CS -0777 -pe 's/[\s\x{200B}\x{FEFF}]+//g')
+          NAME="${NAME#-}"
+          [ "$NAME" = "$RAW" ] || echo "⚠️ kernelName dibersihkan: [$RAW] -> [$NAME]"
+          [ -n "$NAME" ] || { echo "❌ kernelName kosong. Contoh: VING"; exit 1; }
+          case "$NAME" in
+            *[[:cntrl:]]*|*/*|*\\*|*\"*|*\'*|*\`*|*\$*|*\&*|*\;*|*\|*|*\<*|*\>*|*\**|*\?*|*\(*|*\)*)
+              echo "❌ kernelName '$NAME' mengandung karakter khusus."
+              exit 1
+              ;;
+          esac
+          if printf '%s' "$NAME" | LC_ALL=C grep -q '[^ -~]'; then
+            echo "⚠️ kernelName berisi non-ASCII/emoji. Pakai ASCII saja kalau build gagal di modules_install."
+          fi
+          ZIP_BASE=$(printf '%s' "$NAME" | LC_ALL=C tr -cd 'A-Za-z0-9._-')
+          [ -n "$ZIP_BASE" ] || ZIP_BASE="Kernel"
+          echo "KERNEL_NAME=$NAME" >> "$GITHUB_ENV"
+          echo "ZIP_BASE=$ZIP_BASE" >> "$GITHUB_ENV"
+          if [ "$IN_NOMOUNT" = "yes" ] && [ "$VARIANT" != "ksu" ]; then
+            echo "::notice::NoMount hanya dipasang di varian ksu, varian ${VARIANT} melewatinya"
+          fi
+          {
+            echo "### ⚙️ Konfigurasi build (${VARIANT})"
+            echo "| Item | Nilai |"
+            echo "|---|---|"
+            echo "| Source | \`${IN_REPO}@${IN_BRANCH}\` |"
+            echo "| Nama | **${NAME}** |"
+            [ "$VARIANT" = "ksu" ] && echo "| Root | **${ROOT_TYPE}** |"
+            echo "| BBG | ${IN_BBG} |"
+            echo "| BBR | ${IN_BBR} / Westwood: ${IN_WESTWOOD} |"
+            echo "| Tick / Opt | ${IN_TICK} / ${IN_OPT} |"
+            echo "| LTO | **${IN_LTO:-thin}** |"
+            echo "| Config tambahan | ${IN_EXTRA} |"
+            echo "| Kprofiles | ${IN_KPROFILES} |"
+            echo "| NoMount | ${IN_NOMOUNT} |"
+            echo "| Localversion bersih | ${IN_CLEANLV} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: "🧹 Kosongkan ruang disk"
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo docker image prune --all --force >/dev/null 2>&1 || true
+          df -h /
+
+      - name: "📐 Setup SWAP (cegah OOM saat LTO)"
+        run: |
+          set -uo pipefail
+          FREE_GB=$(df --output=avail -BG / | tail -n1 | tr -dc '0-9')
+          # full LTO butuh RAM jauh lebih besar, jadi swap dibuat lebih besar
+          if [ "${IN_LTO:-thin}" = "full" ]; then SIZE=28; else SIZE=15; fi
+          MAX=$(( ${FREE_GB:-0} - 30 ))
+          [ "$SIZE" -le "$MAX" ] || SIZE=$MAX
+          [ "$SIZE" -ge 8 ] || SIZE=8
+          sudo swapoff -a >/dev/null 2>&1 || true
+          sudo rm -f /swapfile
+          if sudo fallocate -l "${SIZE}G" /swapfile && sudo chmod 600 /swapfile \
+             && sudo mkswap /swapfile >/dev/null && sudo swapon /swapfile; then
+            echo "vm.swappiness=80" | sudo tee -a /etc/sysctl.conf >/dev/null
+            sudo sysctl -p >/dev/null 2>&1 || true
+            echo "✅ Swap ${SIZE}GB aktif (LTO: ${IN_LTO:-thin})"
+          else
+            echo "⚠️ Swap gagal dibuat, lanjut tanpa swap"
+          fi
+          nproc; free -h; df -h /
+
+      - name: "📦 Install dependensi"
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            git curl ca-certificates zip unzip xz-utils zstd lz4 bc bison flex \
+            make gcc g++ libssl-dev libelf-dev cpio rsync python3 python3-pip \
+            device-tree-compiler libncurses-dev pkg-config ccache aria2 perl patch binutils
+
+      - name: "🔧 Pastikan GNU make 4.3 (syarat build modul vendor)"
+        run: |
+          set -euo pipefail
+          make --version | head -n1
+          if make --version | head -n1 | grep -q ' 4\.3'; then
+            echo "✅ make 4.3 sudah terpasang"
+            exit 0
+          fi
+          echo "⚠️ make bukan 4.3, build make 4.3 dari source"
+          cd "$RUNNER_TEMP"
+          curl -fL --retry 5 --retry-delay 5 -o make-4.3.tar.gz https://ftp.gnu.org/gnu/make/make-4.3.tar.gz
+          tar -xzf make-4.3.tar.gz
+          cd make-4.3
+          ./configure --prefix="$HOME/make43" >/dev/null
+          make -j"$(nproc)" >/dev/null
+          make install >/dev/null
+          echo "$HOME/make43/bin" >> "$GITHUB_PATH"
+          "$HOME/make43/bin/make" --version | head -n1
+
+      - name: "📥 Clone source FirstKernel"
+        run: |
+          set -e
+          git config --global http.postBuffer 1048576000
+          git config --global http.lowSpeedLimit 1000
+          git config --global http.lowSpeedTime 600
+          git config --global core.compression 0
+          git config --global pack.threads 4
+
+          MAX_RETRIES=4
+          RETRY_COUNT=0
+          SUCCESS=false
+          while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do
+            RETRY_COUNT=$((RETRY_COUNT + 1))
+            echo "📥 [Mencoba $RETRY_COUNT/$MAX_RETRIES] Cloning $IN_REPO (branch: $IN_BRANCH)..."
+            rm -rf src
+            if git clone --depth=1 --single-branch --branch "$IN_BRANCH" "$IN_REPO" src; then
+              SUCCESS=true
+              break
+            fi
+            echo "⚠️ Gagal cloning, mencoba lagi dalam 20 detik..."
+            sleep 20
+          done
+
+          if [ "$SUCCESS" = "false" ]; then
+            rm -rf src && mkdir -p src
+            REPO_PATH=$(echo "$IN_REPO" | sed -E 's|https://github.com/||' | sed 's/\.git$//')
+            API_URL="https://api.github.com/repos/${REPO_PATH}/commits/${IN_BRANCH}"
+            COMMIT_SHA=$(curl -s -H "Accept: application/vnd.github.v3+json" "$API_URL" | grep -m1 '"sha":' | cut -d'"' -f4 | cut -c1-7 || true)
+            [ -n "$COMMIT_SHA" ] || COMMIT_SHA="tarball"
+            TAR_URL="https://github.com/${REPO_PATH}/archive/refs/heads/${IN_BRANCH}.tar.gz"
+            curl -fL --retry 5 --retry-delay 10 -o src.tar.gz "$TAR_URL"
+            tar -xzf src.tar.gz --strip-components=1 -C src
+            rm -f src.tar.gz
+            cd src
+            git init >/dev/null
+            git config user.name "HiiHuu"
+            git config user.email "hiihuu@example.com"
+            git add -A >/dev/null 2>&1 || true
+            git commit -m "Snapshot FirstKernel 7.3 ($IN_BRANCH)" >/dev/null 2>&1 || true
+            echo "SRC_COMMIT=$COMMIT_SHA" >> "$GITHUB_ENV"
+          else
+            cd src
+            COMMIT_SHA=$(git rev-parse --short HEAD)
+            echo "SRC_COMMIT=$COMMIT_SHA" >> "$GITHUB_ENV"
+          fi
+
+          [ -f ci/build.sh ] || { echo "❌ ci/build.sh tidak ada"; exit 1; }
+          [ -f kernel/Makefile ] || { echo "❌ kernel/Makefile tidak ada"; exit 1; }
+          DEFCONFIG=$(find kernel/arch/arm64/configs -path '*/vendor/sapphire_defconfig' | head -n1 || true)
+          [ -n "$DEFCONFIG" ] || DEFCONFIG=$(find kernel/arch/arm64/configs -name 'sapphire_defconfig' | head -n1 || true)
+          [ -n "$DEFCONFIG" ] || { echo "❌ sapphire_defconfig tidak ditemukan"; exit 1; }
+          echo "KDIR=$(pwd)/kernel" >> "$GITHUB_ENV"
+          echo "DEFCONFIG_PATH=$(pwd)/$DEFCONFIG" >> "$GITHUB_ENV"
+          KV_MAJOR=$(awk '$1=="VERSION" && $2=="=" {print $3; exit}' kernel/Makefile)
+          KV_MINOR=$(awk '$1=="PATCHLEVEL" && $2=="=" {print $3; exit}' kernel/Makefile)
+          KV_SUB=$(awk '$1=="SUBLEVEL" && $2=="=" {print $3; exit}' kernel/Makefile)
+          echo "SRC_VERSION=${KV_MAJOR}.${KV_MINOR}.${KV_SUB}" >> "$GITHUB_ENV"
+          echo "✔ Source kernel: Linux ${KV_MAJOR}.${KV_MINOR}.${KV_SUB} (${COMMIT_SHA})"
+
+      - name: "⚡ Setup Clang (${{ github.event.inputs.clangProvider }})"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          IN_PROVIDER: ${{ github.event.inputs.clangProvider }}
+          IN_CLANG_OPT: ${{ github.event.inputs.clangOption }}
+        run: |
+          set -euo pipefail
+          IN_AOSP_BRANCH=""; IN_AOSP_REV=""; IN_CUSTOM_URL=""
+          set -f
+          for t in ${IN_CLANG_OPT:-}; do
+            case "$t" in
+              http://*|https://*) IN_CUSTOM_URL="$t" ;;
+              clang-r*) IN_AOSP_REV="$t" ;;
+              *) IN_AOSP_BRANCH="$t" ;;
+            esac
+          done
+          set +f
+          PROVIDER="${IN_PROVIDER:-aosp}"
+          CLANG_DIR="$HOME/toolchains/clang-active"
+          rm -rf "$CLANG_DIR"
+          mkdir -p "$CLANG_DIR"
+
+          if [ "$PROVIDER" = "aosp" ] && [ -z "${IN_CUSTOM_URL:-}" ]; then
+            AOSP_REPO="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86"
+            TARGET_REV="${IN_AOSP_REV:-}"
+            TMP_CLANG="$RUNNER_TEMP/aosp_clang"
+            BRANCH_LIST="${IN_AOSP_BRANCH:-main} main main-kernel android16-qpr2-release android16-release android16-6.12 android15-release android15-6.6"
+            SEEN=" "
+            SELECTED_BRANCH=""
+            SELECTED_REV=""
+            FALLBACK_BRANCH=""
+            FALLBACK_REV=""
+            FALLBACK_NUM=0
+
+            for BR in $BRANCH_LIST; do
+              case "$SEEN" in *" $BR "*) continue ;; esac
+              SEEN="$SEEN$BR "
+              git ls-remote --exit-code --heads "$AOSP_REPO" "refs/heads/$BR" >/dev/null 2>&1 || continue
+              rm -rf "$TMP_CLANG"
+              git clone --depth=1 --filter=blob:none --no-checkout --branch "$BR" "$AOSP_REPO" "$TMP_CLANG" >/dev/null 2>&1 || continue
+              REVS=$(git -C "$TMP_CLANG" ls-tree -d --name-only HEAD 2>/dev/null | grep -E '^clang-r[0-9]+' | sort -V || true)
+              [ -n "$REVS" ] || continue
+              if [ -n "$TARGET_REV" ] && echo "$REVS" | grep -qx "$TARGET_REV"; then
+                SELECTED_BRANCH="$BR"; SELECTED_REV="$TARGET_REV"; break
+              fi
+              TOP_REV=$(echo "$REVS" | tail -n1)
+              TOP_NUM=$(echo "$TOP_REV" | grep -oE '[0-9]+' | head -n1)
+              if [ "${TOP_NUM:-0}" -gt "$FALLBACK_NUM" ]; then
+                FALLBACK_NUM="$TOP_NUM"; FALLBACK_REV="$TOP_REV"; FALLBACK_BRANCH="$BR"
+              fi
+            done
+            if [ -z "$SELECTED_REV" ]; then
+              [ -z "$TARGET_REV" ] || echo "⚠️ Revisi '$TARGET_REV' tidak ditemukan, memakai tertinggi: $FALLBACK_REV ($FALLBACK_BRANCH)"
+              SELECTED_BRANCH="$FALLBACK_BRANCH"; SELECTED_REV="$FALLBACK_REV"
+            fi
+            [ -n "$SELECTED_REV" ] || { echo "❌ Revisi clang-r* tidak ditemukan"; exit 1; }
+            echo "➡️ AOSP Clang: $SELECTED_REV (branch $SELECTED_BRANCH)"
+
+            rm -rf "$TMP_CLANG"
+            git clone --depth=1 --filter=blob:none --no-checkout --branch "$SELECTED_BRANCH" "$AOSP_REPO" "$TMP_CLANG"
+            git -C "$TMP_CLANG" sparse-checkout init --cone
+            git -C "$TMP_CLANG" sparse-checkout set "$SELECTED_REV"
+            git -C "$TMP_CLANG" checkout
+            cp -a "$TMP_CLANG/$SELECTED_REV"/. "$CLANG_DIR"/
+            rm -rf "$TMP_CLANG"
+
+            echo "CLANG_CREDIT_LABEL=Google AOSP Clang" >> "$GITHUB_ENV"
+            echo "CLANG_CREDIT_DETAIL=Google AOSP Clang ($SELECTED_REV - branch $SELECTED_BRANCH)" >> "$GITHUB_ENV"
+          else
+            resolve_newest_asset() {
+              local repo="$1" pattern="$2"
+              local auth_hdr=()
+              [ -n "${GITHUB_TOKEN:-}" ] && auth_hdr=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+              curl -fsSL "${auth_hdr[@]}" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${repo}/releases?per_page=30" 2>/dev/null \
+                | grep -oE '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]+"' | cut -d'"' -f4 | grep -E "$pattern" | head -n1 || true
+            }
+
+            DEFAULT_URL=""
+            CREDIT_LABEL="Custom Clang"
+            case "$PROVIDER" in
+              greenforce)
+                CREDIT_LABEL="Greenforce / Cirrus Clang"
+                DEFAULT_URL=$(resolve_newest_asset "greenforce-project/greenforce_clang" 'gf-clang-[0-9]+(\.[0-9]+)*-[0-9]{8}\.tar\.(gz|zst|xz)$')
+                if [ -z "$DEFAULT_URL" ]; then
+                  echo "⚠️ Auto-resolve Greenforce gagal, pakai URL cadangan"
+                  DEFAULT_URL="https://github.com/greenforce-project/greenforce_clang/releases/download/20261107/gf-clang-24.0.0-20261107.tar.gz"
+                fi
+                ;;
+              neutron)
+                CREDIT_LABEL="Neutron Clang"
+                NTAG=$(curl -fsSL "https://raw.githubusercontent.com/Neutron-Toolchains/clang-build-catalogue/main/latest.txt" 2>/dev/null | grep -A1 tag | tail -n1 | tr -d '[:space:]' || true)
+                if [ -n "$NTAG" ]; then
+                  DEFAULT_URL="https://github.com/Neutron-Toolchains/clang-build-catalogue/releases/download/${NTAG}/neutron-clang-${NTAG}.tar.zst"
+                fi
+                ;;
+              zyc)
+                CREDIT_LABEL="ZyC Clang"
+                DEFAULT_URL=$(curl -fsSL --retry 3 "https://raw.githubusercontent.com/ZyCromerZ/Clang/main/Clang-main-link.txt" 2>/dev/null | grep -oE 'https://[^[:space:]"]+\.(tar\.(gz|zst|xz)|tgz|txz)' | head -n1 || true)
+                ;;
+              weebx)
+                CREDIT_LABEL="WeebX Clang"
+                DEFAULT_URL=$(resolve_newest_asset "XSans0/WeebX-Clang" '\.(tar\.(gz|zst|xz)|tgz|txz)$')
+                ;;
+              slimllvm)
+                CREDIT_LABEL="Slim LLVM (kernel.org)"
+                SLIM_BASE="https://kernel.org/pub/tools/llvm"
+                SLIM_FILE=$(curl -fsSL --retry 3 "${SLIM_BASE}/files/" 2>/dev/null | grep -oE 'llvm-[0-9]+\.[0-9]+\.[0-9]+-x86_64\.tar\.xz' | sort -uV | tail -n1 || true)
+                if [ -n "$SLIM_FILE" ]; then
+                  DEFAULT_URL="${SLIM_BASE}/files/${SLIM_FILE}"
+                else
+                  DEFAULT_URL="${SLIM_BASE}/files/llvm-23.1.8-x86_64.tar.xz"
+                fi
+                ;;
+              aosp)
+                CREDIT_LABEL="Custom Clang (URL manual)"
+                ;;
+              *) echo "❌ Provider Clang tidak dikenal"; exit 1 ;;
+            esac
+
+            CLANG_URL="${IN_CUSTOM_URL:-$DEFAULT_URL}"
+            [ -n "$CLANG_URL" ] || { echo "❌ URL Clang kosong"; exit 1; }
+            TMP_CLANG="$RUNNER_TEMP/custom_clang_extract"
+            rm -rf "$TMP_CLANG" && mkdir -p "$TMP_CLANG"
+            aria2c -x 16 -s 16 -k 1M --file-allocation=none --max-tries=3 --retry-wait=2 -d "$RUNNER_TEMP" -o clang_archive "$CLANG_URL" \
+              || curl -fL --retry 3 --retry-delay 2 -o "$RUNNER_TEMP/clang_archive" "$CLANG_URL"
+            tar -xf "$RUNNER_TEMP/clang_archive" -C "$TMP_CLANG"
+            CLANG_BIN=$(find "$TMP_CLANG" \( -type f -o -type l \) -path '*/bin/clang' | head -n1)
+            [ -n "$CLANG_BIN" ] || { echo "❌ Binary clang tidak ditemukan"; exit 1; }
+            cp -a "$(dirname "$(dirname "$CLANG_BIN")")"/. "$CLANG_DIR"/
+            rm -rf "$TMP_CLANG" "$RUNNER_TEMP/clang_archive"
+
+            echo "CLANG_CREDIT_LABEL=$CREDIT_LABEL" >> "$GITHUB_ENV"
+            echo "CLANG_CREDIT_DETAIL=$CREDIT_LABEL ($CLANG_URL)" >> "$GITHUB_ENV"
+          fi
+
+          if [ ! -x "$CLANG_DIR/bin/ld.lld" ]; then
+            sudo apt-get update -qq && sudo apt-get install -y lld >/dev/null
+            SYS_LLD=$(ls -1 /usr/lib/llvm-*/bin/ld.lld 2>/dev/null | sort -V | tail -n1)
+            ln -sf "$SYS_LLD" "$CLANG_DIR/bin/ld.lld"
+          fi
+          echo "CLANG_DIR=$CLANG_DIR" >> "$GITHUB_ENV"
+          echo "CLANG_VERSION=$("$CLANG_DIR/bin/clang" --version | head -n1)" >> "$GITHUB_ENV"
+          "$CLANG_DIR/bin/clang" --version | head -n1
+
+      - name: "🔧 Siapkan kernel-build-tools"
+        run: |
+          set -e
+          if [ -n "$IN_TOOLS_REF" ]; then
+            git clone --depth=1 --branch "$IN_TOOLS_REF" "$IN_TOOLS_REPO" "$HOME/kbt"
+          else
+            git clone --depth=1 "$IN_TOOLS_REPO" "$HOME/kbt"
+          fi
+          if [ -d "$HOME/kbt/linux_musl-x86/bin" ]; then
+            KBT_BIN="$HOME/kbt/linux_musl-x86/bin"
+          else
+            KBT_BIN="$HOME/kbt/linux-x86/bin"
+          fi
+          [ -d "$KBT_BIN" ] || { echo "❌ folder bin kernel-build-tools tidak ada"; exit 1; }
+          echo "KBT_BIN=$KBT_BIN" >> "$GITHUB_ENV"
+
+      - name: "🔨 Build pahole (BTF)"
+        run: |
+          set -euo pipefail
+          if [ -x "$KBT_BIN/pahole" ]; then
+            "$KBT_BIN/pahole" --version
+            exit 0
+          fi
+          sudo apt-get install -y --no-install-recommends cmake libdw-dev libelf-dev zlib1g-dev libzstd-dev pkg-config
+          URL="https://git.kernel.org/pub/scm/devel/pahole/pahole.git"
+          PREFIX="$HOME/pahole"
+          LATEST=$(git ls-remote --tags --refs "$URL" 2>/dev/null | sed 's#.*refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+$' | sort -V | tail -n1 || true)
+          OK=no
+          for REF in $LATEST v1.30; do
+            rm -rf "$RUNNER_TEMP/pahole-src" "$PREFIX"
+            if git clone --depth=1 --branch "$REF" --recurse-submodules --shallow-submodules "$URL" "$RUNNER_TEMP/pahole-src" \
+              && cmake -S "$RUNNER_TEMP/pahole-src" -B "$RUNNER_TEMP/pahole-src/build" -DCMAKE_BUILD_TYPE=Release -D__LIB=lib -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_INSTALL_RPATH="$PREFIX/lib" \
+              && cmake --build "$RUNNER_TEMP/pahole-src/build" -j"$(nproc)" \
+              && cmake --install "$RUNNER_TEMP/pahole-src/build"; then
+              ln -sf "$PREFIX/bin/pahole" "$KBT_BIN/pahole"
+              OK=yes
+              break
+            fi
+          done
+          [ "$OK" = "yes" ] || { echo "❌ Gagal build pahole"; exit 1; }
+          "$KBT_BIN/pahole" --version
+
+      - name: "🧰 Cek tool yang dibutuhkan ci/build.sh"
+        run: |
+          set -e
+          export PATH="$KBT_BIN:$CLANG_DIR/bin:$PATH"
+          for t in mkfs.erofs depmod; do
+            command -v "$t" >/dev/null 2>&1 && continue
+            sudo apt-get update -qq
+            case "$t" in mkfs.erofs) sudo apt-get install -y erofs-utils ;; depmod) sudo apt-get install -y kmod ;; esac
+          done
+          for t in clang ld.lld pahole mkfs.erofs depmod lz4 python3 zip; do
+            command -v "$t" >/dev/null 2>&1 || { echo "❌ $t tidak ditemukan"; exit 1; }
+          done
+
+      - name: "🛡️ Add root (${{ github.event.inputs.rootType }})"
+        if: ${{ matrix.variant == 'ksu' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$KDIR"
+
+          case "$ROOT_TYPE" in
+            bakasu)
+              NAME="BakaSU"; DIR="BakaSU"
+              KSU_REPO="${IN_KSU_REPO:-Baka-SU/BakaSU}"
+              KSU_REF="${IN_KSU_REF:-main}"
+              ;;
+            finasu)
+              NAME="FinaSU"; DIR="FinaSU"
+              KSU_REPO="${IN_KSU_REPO:-LyraVoid/FinaSU}"
+              KSU_REF="${IN_KSU_REF:-auto}"
+              ;;
+            *)
+              NAME="KernelSU-Next"; DIR="KernelSU-Next"
+              KSU_REPO="${IN_KSU_REPO:-rifsxd/KernelSU-Next}"
+              KSU_REF="${IN_KSU_REF:-next}"
+              ;;
+          esac
+
+          if [ "$ROOT_TYPE" = "finasu" ]; then
+            case "$KSU_REF" in
+              ""|auto|latest|release)
+                KSU_REF=$(git ls-remote --tags --refs --sort=-v:refname "https://github.com/${KSU_REPO}" 'v*' 2>/dev/null \
+                  | awk '{sub("refs/tags/","",$2); print $2}' | grep -E '^v[0-9]+(\.[0-9]+)*$' | head -n1 || true)
+                [ -n "$KSU_REF" ] || { echo "❌ Tidak bisa menentukan rilis terbaru ${KSU_REPO}. Isi ksuRef manual."; exit 1; }
+                echo "✔ FinaSU: rilis stabil terbaru = $KSU_REF"
+                ;;
+            esac
+          fi
+
+          rm -rf "$DIR"
+          git clone "https://github.com/${KSU_REPO}" "$DIR" || { echo "❌ Gagal clone https://github.com/${KSU_REPO}"; exit 1; }
+          if ! { git -C "$DIR" checkout --detach "origin/$KSU_REF" 2>/dev/null \
+              || git -C "$DIR" checkout --detach "$KSU_REF" 2>/dev/null; }; then
+            if git -C "$DIR" fetch origin "$KSU_REF" 2>/dev/null; then
+              git -C "$DIR" checkout --detach FETCH_HEAD
+            elif [ -z "${IN_KSU_REF:-}" ]; then
+              echo "⚠️ Ref bawaan '$KSU_REF' tidak ada, memakai branch default repo"
+            else
+              echo "❌ Ref '$KSU_REF' tidak ditemukan di ${KSU_REPO}"
+              exit 1
+            fi
+          fi
+          KSU_HASH=$(git -C "$DIR" rev-parse --short=12 HEAD)
+          echo "KSU_HASH=$KSU_HASH" >> "$GITHUB_ENV"
+          echo "KSU_REPO_USED=$KSU_REPO" >> "$GITHUB_ENV"
+          echo "KSU_REF_USED=$KSU_REF" >> "$GITHUB_ENV"
+          echo "✔ ${NAME}: ${KSU_REPO}@${KSU_REF} (${KSU_HASH})"
+          test -f "$DIR/kernel/Kconfig" || { echo "❌ $DIR/kernel/Kconfig tidak ada"; exit 1; }
+
+          HOOK_PATCH="$KDIR/../ci/patches/kernel-hook-up-KernelSU.patch"
+          HOOK_APPLIED=no
+
+          if [ "$ROOT_TYPE" = "ksunext" ]; then
+            # ---- jalur KernelSU-Next: dipertahankan persis seperti build 7.3 yang sudah berhasil ----
+            if [ -f KernelSU-Next/kernel/setup.sh ]; then
+              bash KernelSU-Next/kernel/setup.sh || true
+            fi
+            KSU_DIR=""
+            for d in KernelSU-Next/kernel drivers/kernelsu; do
+              [ -f "$d/Kconfig" ] && KSU_DIR="$d" && break
+            done
+            [ -n "$KSU_DIR" ] || { echo "❌ Kconfig KernelSU-Next tidak ditemukan"; exit 1; }
+            [ "$KSU_DIR" = "drivers/kernelsu" ] || ln -sfn "../${KSU_DIR}" drivers/kernelsu
+            [ -e drivers/kernelsu ] || ln -sfn "../${KSU_DIR}" drivers/kernelsu
+            grep -q 'kernelsu' drivers/Kconfig  || sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+            grep -q 'kernelsu' drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
+            if grep -q kernelsu drivers/Makefile; then
+              echo "ℹ️ drivers/Makefile sudah memuat kernelsu, patch hook-up dilewati (hook lewat kprobes)"
+            elif [ -f "$HOOK_PATCH" ]; then
+              patch -p1 --forward < "$HOOK_PATCH"
+              HOOK_APPLIED=yes
+            fi
+          else
+            # ---- jalur BakaSU / FinaSU: pasang hook manual dari repo dulu, baru tautkan driver ----
+            if [ -f "$HOOK_PATCH" ]; then
+              if patch -p1 -R --dry-run -s -f < "$HOOK_PATCH" >/dev/null 2>&1; then
+                echo "ℹ️ Patch hook-up repo sudah ada di source"
+                HOOK_APPLIED=yes
+              elif patch -p1 --forward --dry-run -s -f < "$HOOK_PATCH" >/dev/null 2>&1; then
+                patch -p1 --forward --no-backup-if-mismatch < "$HOOK_PATCH"
+                HOOK_APPLIED=yes
+                echo "✅ Patch hook-up repo diterapkan"
+              else
+                echo "⚠️ Patch hook-up repo tidak cocok, memakai hook kprobes"
+              fi
+            else
+              echo "⚠️ Patch hook-up repo tidak ada, memakai hook kprobes"
+            fi
+            if [ "$ROOT_TYPE" = "finasu" ] && [ -f "$DIR/kernel/setup.sh" ]; then
+              bash "$DIR/kernel/setup.sh" --dir "$KDIR/$DIR" || echo "⚠️ setup.sh FinaSU non-zero, pakai tautan manual"
+            fi
+            if [ ! -e drivers/kernelsu/Kconfig ]; then
+              rm -f drivers/kernelsu
+              ln -sfn "../${DIR}/kernel" drivers/kernelsu
+            fi
+            grep -q 'kernelsu' drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
+            grep -q 'kernelsu' drivers/Kconfig  || sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          fi
+          test -f drivers/kernelsu/Kconfig || { echo "❌ Tautan drivers/kernelsu rusak"; exit 1; }
+
+          echo "ℹ️ Opsi Kconfig root:"
+          grep -E '^(config|menuconfig) ' drivers/kernelsu/Kconfig || true
+
+          sed -i -E '/^(# )?CONFIG_(KSU|KSU_[A-Z0-9_]+|KPROBES|HAVE_KPROBES|KPROBE_EVENTS|KALLSYMS|OVERLAY_FS|MODULES)[= ]/d' "$DEFCONFIG_PATH"
+          printf '%s\n' CONFIG_KSU=y "# CONFIG_KSU_DEBUG is not set" CONFIG_OVERLAY_FS=y \
+            CONFIG_KPROBES=y CONFIG_HAVE_KPROBES=y CONFIG_KPROBE_EVENTS=y CONFIG_KALLSYMS=y CONFIG_MODULES=y >> "$DEFCONFIG_PATH"
+
+          if [ "$ROOT_TYPE" = "bakasu" ]; then
+            echo "CONFIG_KSU_TRACEPOINT_HOOK=y" >> "$DEFCONFIG_PATH"
+            echo "✔ BakaSU: hook tracepoint (GKI 2.0, tanpa patch source)"
+          fi
+          if [ "$ROOT_TYPE" = "finasu" ]; then
+            F="$DIR/kernel/manager/dynamic_manager.c"
+            if [ -f "$F" ] && [ -f include/linux/hex.h ] && ! grep -q '<linux/hex.h>' "$F"; then
+              sed -i '0,/^#include/s//#include <linux\/hex.h>\n#include/' "$F"
+              echo "✔ FinaSU: tambah include linux/hex.h"
+            fi
+          fi
+          echo "ROOT_HOOK_PATCH=$HOOK_APPLIED" >> "$GITHUB_ENV"
+
+      - name: "🧲 Add NoMount (opsional, varian ksu)"
+        if: ${{ matrix.variant == 'ksu' && github.event.inputs.useNomount == 'yes' }}
+        run: |
+          set -euo pipefail
+          cd "$KDIR"
+          curl -fsSL --retry 3 --retry-delay 3 -o "$RUNNER_TEMP/nomount_setup.sh" \
+            https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh
+          [ -s "$RUNNER_TEMP/nomount_setup.sh" ] || { echo "❌ Skrip setup NoMount kosong"; exit 1; }
+          if ! bash "$RUNNER_TEMP/nomount_setup.sh" 2>&1 | tee "$GITHUB_WORKSPACE/nomount-setup.log"; then
+            echo "❌ setup.sh NoMount gagal diterapkan ke source 7.3 (lihat nomount-setup.log)."
+            echo "   Kemungkinan API filesystem 7.x berbeda dari yang didukung NoMount. Set useNomount=no."
+            exit 1
+          fi
+          if find . -name '*.rej' | grep -q .; then
+            echo "❌ Ada hunk NoMount yang ditolak (*.rej):"
+            find . -name '*.rej'
+            exit 1
+          fi
+          test -f fs/nomount/Kconfig || { echo "❌ fs/nomount tidak terbentuk"; exit 1; }
+          grep -q 'CONFIG_NOMOUNT' fs/Makefile || { echo "❌ fs/Makefile belum memuat NoMount"; exit 1; }
+          grep -q 'fs/nomount/Kconfig' fs/Kconfig || { echo "❌ fs/Kconfig belum memuat NoMount"; exit 1; }
+          sed -i -E '/^(# )?CONFIG_(NOMOUNT|KEYS)[= ]/d' "$DEFCONFIG_PATH"
+          printf '%s\n' CONFIG_NOMOUNT=y CONFIG_KEYS=y >> "$DEFCONFIG_PATH"
+          NM_VER=$(grep -rhE '#define[[:space:]]+NOMOUNT_VERSION' fs/nomount include 2>/dev/null | head -n1 | sed 's/[[:space:]]\+/ /g' || true)
+          echo "NOMOUNT_ON=yes" >> "$GITHUB_ENV"
+          echo "NOMOUNT_VER=${NM_VER:-tidak terbaca}" >> "$GITHUB_ENV"
+          echo "✔ NoMount aktif (CONFIG_NOMOUNT=y) ${NM_VER:-}"
+          echo "ℹ️ Pasang modul NoMount dengan versi SAMA dengan driver kernel ini (driver dan metamodule harus diperbarui bersamaan)."
+
+      - name: "🔧 Add BBG (Baseband-guard)"
+        if: ${{ github.event.inputs.useBbg == 'yes' }}
+        run: |
+          set -euo pipefail
+          cd "$KDIR"
+          curl -fsSL -o "$RUNNER_TEMP/bbg_setup.sh" https://github.com/vc-teahouse/Baseband-guard/raw/main/setup.sh
+          bash "$RUNNER_TEMP/bbg_setup.sh" || true
+          test -f security/baseband-guard/Kconfig || { echo "❌ BBG tidak terpasang"; exit 1; }
+
+          CONFIG_FILE="$DEFCONFIG_PATH"
+          CUR=$(grep -m1 '^CONFIG_LSM=' "$CONFIG_FILE" | sed 's/^CONFIG_LSM="\(.*\)"$/\1/' || true)
+          if [ -n "$CUR" ]; then
+            LSM_DEF="$CUR"
+          else
+            LSM_DEF=$(awk '/^config LSM$/{f=1;next} f&&/^config /{exit} f&&/^[[:space:]]*default "/&&!/ if /{match($0,/"[^"]+"/); print substr($0,RSTART+1,RLENGTH-2)}' security/Kconfig | tail -n1 || true)
+          fi
+          [ -n "$LSM_DEF" ] || LSM_DEF="landlock,lockdown,yama,loadpin,safesetid,selinux,smack,tomoyo,apparmor,bpf"
+          case ",$LSM_DEF," in *,baseband_guard,*) ;; *) LSM_DEF="${LSM_DEF},baseband_guard" ;; esac
+          sed -i '/^CONFIG_LSM=/d;/^CONFIG_BBG=/d' "$CONFIG_FILE"
+          printf '%s\n' "CONFIG_BBG=y" "CONFIG_LSM=\"${LSM_DEF}\"" >> "$CONFIG_FILE"
+
+      - name: "⚙️ Tick rate + optimasi compiler"
+        run: |
+          set -euo pipefail
+          cd "$KDIR"
+          CONFIG_FILE="$DEFCONFIG_PATH"
+
+          if [ "$IN_TICK" != "default" ]; then
+            HZ="${IN_TICK%Hz}"
+            sed -i -E '/^(# )?CONFIG_HZ(_[0-9]+)?[= ]/d;/^(# )?CONFIG_NO_HZ_IDLE[= ]/d' "$CONFIG_FILE"
+            printf '%s\n' "CONFIG_HZ_${HZ}=y" "CONFIG_HZ=${HZ}" "CONFIG_NO_HZ_IDLE=y" >> "$CONFIG_FILE"
+          fi
+
+          if [ "$IN_OPT" != "default" ]; then
+            sed -i -E '/^(# )?CONFIG_CC_OPTIMIZE_FOR_(PERFORMANCE_O3|PERFORMANCE|SIZE)[= ]/d' "$CONFIG_FILE"
+            case "$IN_OPT" in
+              O2) echo "CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y" >> "$CONFIG_FILE" ;;
+              Os) echo "CONFIG_CC_OPTIMIZE_FOR_SIZE=y" >> "$CONFIG_FILE" ;;
+              O3)
+                grep -q '^config CC_OPTIMIZE_FOR_PERFORMANCE_O3$' init/Kconfig || { echo "❌ CC_OPTIMIZE_FOR_PERFORMANCE_O3 tidak ada"; exit 1; }
+                sed -i '/^config CC_OPTIMIZE_FOR_PERFORMANCE_O3$/,/^config /{/^[[:space:]]*depends on ARC[[:space:]]*$/d}' init/Kconfig
+                if ! grep -q 'CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3' Makefile; then
+                  sed -i '/^else ifdef CONFIG_CC_OPTIMIZE_FOR_SIZE$/i else ifdef CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3\nKBUILD_CFLAGS += -O3' Makefile
+                fi
+                echo "CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3=y" >> "$CONFIG_FILE"
+                ;;
+            esac
+          fi
+
+      - name: "🔗 Mode LTO (${{ github.event.inputs.ltoMode }})"
+        run: |
+          set -euo pipefail
+          cd "$KDIR"
+          CFG="$DEFCONFIG_PATH"
+          if ! grep -qE '^config LTO_CLANG_(THIN|FULL)' arch/Kconfig 2>/dev/null; then
+            echo "::warning::Kconfig LTO_CLANG_THIN/FULL tidak ditemukan di arch/Kconfig, pilihan LTO hanya lewat env LTO"
+            exit 0
+          fi
+          sed -i -E '/^(# )?CONFIG_(LTO_NONE|LTO_CLANG_THIN|LTO_CLANG_FULL)[= ]/d' "$CFG"
+          if [ "$IN_LTO" = "full" ]; then
+            printf '%s\n' "# CONFIG_LTO_NONE is not set" "# CONFIG_LTO_CLANG_THIN is not set" "CONFIG_LTO_CLANG_FULL=y" >> "$CFG"
+          else
+            printf '%s\n' "# CONFIG_LTO_NONE is not set" "# CONFIG_LTO_CLANG_FULL is not set" "CONFIG_LTO_CLANG_THIN=y" >> "$CFG"
+          fi
+          echo "✔ LTO: $IN_LTO"
+
+      - name: "🧰 Config tambahan (LZ4, MGLRU, wakelocks, WQ, OverlayFS, KALLSYMS_ALL)"
+        if: ${{ github.event.inputs.extraConfig == 'yes' }}
+        run: |
+          set -euo pipefail
+          CFG="$DEFCONFIG_PATH"
+          set_y() {
+            sed -i -E "/^(# )?$1[= ]/d" "$CFG"
+            echo "$1=y" >> "$CFG"
+          }
+          # zram default LZ4 (nama simbol berbeda antar versi kernel, jadi dua-duanya ditulis)
+          sed -i -E '/^(# )?CONFIG_ZRAM_DEF_COMP[A-Z0-9_]*[= ]/d' "$CFG"
+          set_y CONFIG_CRYPTO_LZ4
+          set_y CONFIG_ZRAM_DEF_COMP_LZ4
+          echo 'CONFIG_ZRAM_DEF_COMP="lz4"' >> "$CFG"
+          set_y CONFIG_LRU_GEN
+          set_y CONFIG_LRU_GEN_ENABLED
+          set_y CONFIG_PM_WAKELOCKS
+          set_y CONFIG_WQ_POWER_EFFICIENT_DEFAULT
+          set_y CONFIG_OVERLAY_FS
+          set_y CONFIG_KALLSYMS
+          set_y CONFIG_KALLSYMS_ALL
+          set_y CONFIG_TMPFS_XATTR
+          set_y CONFIG_TMPFS_POSIX_ACL
+          echo "✔ Config tambahan ditulis ke defconfig"
+
+      - name: "🎚️ Add Kprofiles (eksperimental)"
+        if: ${{ github.event.inputs.useKprofiles == 'yes' }}
+        run: |
+          set -euo pipefail
+          cd "$KDIR"
+          D=drivers/misc/kprofiles
+          [ ! -e "$D" ] || { echo "❌ Kprofiles sudah ada di source, pakai useKprofiles=no"; exit 1; }
+          test -f drivers/misc/Kconfig && test -f drivers/misc/Makefile || { echo "❌ drivers/misc/Kconfig atau Makefile tidak ada"; exit 1; }
+          git clone --depth=1 https://github.com/beakthoven/Kprofiles "$D"
+          echo "Kprofiles commit: $(git -C "$D" rev-parse --short HEAD)"
+          rm -rf "$D/.git"
+          cat > "$D/kp_tune.c" << 'EOF'
+          // SPDX-License-Identifier: GPL-2.0
+          #include <linux/cpufreq.h>
+          #include <linux/init.h>
+          #include <linux/list.h>
+          #include <linux/module.h>
+          #include <linux/mutex.h>
+          #include <linux/pm_qos.h>
+          #include <linux/slab.h>
+          #include <linux/workqueue.h>
+
+          extern int kp_active_mode(void);
+          extern void kp_set_mode(unsigned int level);
+
+          static unsigned int battery_max_pct = 70;
+          module_param(battery_max_pct, uint, 0644);
+          static unsigned int perf_min_pct = 50;
+          module_param(perf_min_pct, uint, 0644);
+
+          struct kpt_req {
+              struct list_head node;
+              struct cpufreq_policy *policy;
+              struct freq_qos_request min, max;
+          };
+
+          static LIST_HEAD(kpt_list);
+          static DEFINE_MUTEX(kpt_lock);
+          static struct delayed_work kpt_work;
+
+          static void kpt_apply(struct kpt_req *r, int mode)
+          {
+              unsigned int top = r->policy->cpuinfo.max_freq / 100;
+              s32 min = FREQ_QOS_MIN_DEFAULT_VALUE;
+              s32 max = FREQ_QOS_MAX_DEFAULT_VALUE;
+
+              if (mode == 1)
+                  max = top * clamp(battery_max_pct, 40U, 100U);
+              else if (mode == 3)
+                  min = top * min(perf_min_pct, 80U);
+
+              freq_qos_update_request(&r->max, max);
+              freq_qos_update_request(&r->min, min);
+          }
+
+          static void kpt_poll(struct work_struct *work)
+          {
+              struct kpt_req *r;
+              int mode = kp_active_mode();
+
+              mutex_lock(&kpt_lock);
+              list_for_each_entry(r, &kpt_list, node)
+                  kpt_apply(r, mode);
+              mutex_unlock(&kpt_lock);
+              queue_delayed_work(system_power_efficient_wq, &kpt_work, 2 * HZ);
+          }
+
+          static int kpt_policy(struct notifier_block *nb, unsigned long event, void *data)
+          {
+              struct cpufreq_policy *policy = data;
+              struct kpt_req *r, *tmp;
+
+              mutex_lock(&kpt_lock);
+              if (event == CPUFREQ_CREATE_POLICY) {
+                  r = kzalloc(sizeof(*r), GFP_KERNEL);
+                  if (!r)
+                      goto out;
+                  r->policy = policy;
+                  if (freq_qos_add_request(&policy->constraints, &r->min, FREQ_QOS_MIN,
+                                           FREQ_QOS_MIN_DEFAULT_VALUE) < 0) {
+                      kfree(r);
+                      goto out;
+                  }
+                  if (freq_qos_add_request(&policy->constraints, &r->max, FREQ_QOS_MAX,
+                                           FREQ_QOS_MAX_DEFAULT_VALUE) < 0) {
+                      freq_qos_remove_request(&r->min);
+                      kfree(r);
+                      goto out;
+                  }
+                  list_add(&r->node, &kpt_list);
+              } else if (event == CPUFREQ_REMOVE_POLICY) {
+                  list_for_each_entry_safe(r, tmp, &kpt_list, node) {
+                      if (r->policy != policy)
+                          continue;
+                      freq_qos_remove_request(&r->min);
+                      freq_qos_remove_request(&r->max);
+                      list_del(&r->node);
+                      kfree(r);
+                  }
+              }
+          out:
+              mutex_unlock(&kpt_lock);
+              return NOTIFY_OK;
+          }
+
+          static struct notifier_block kpt_nb = { .notifier_call = kpt_policy };
+
+          static int __init kpt_init(void)
+          {
+              int ret = cpufreq_register_notifier(&kpt_nb, CPUFREQ_POLICY_NOTIFIER);
+
+              if (ret)
+                  return ret;
+              kp_set_mode(0);
+              INIT_DEFERRABLE_WORK(&kpt_work, kpt_poll);
+              queue_delayed_work(system_power_efficient_wq, &kpt_work, 2 * HZ);
+              return 0;
+          }
+          late_initcall(kpt_init);
+          EOF
+          echo 'obj-$(CONFIG_KPROFILES) += kp_tune.o' >> "$D/Makefile"
+          sed -i '$ s|^endmenu|source "drivers/misc/kprofiles/Kconfig"\nendmenu|' drivers/misc/Kconfig
+          grep -q 'kprofiles/Kconfig' drivers/misc/Kconfig || { echo "❌ Kconfig gagal diubah"; exit 1; }
+          echo 'obj-$(CONFIG_KPROFILES) += kprofiles/' >> drivers/misc/Makefile
+          echo "CONFIG_KPROFILES=y" >> "$DEFCONFIG_PATH"
+          NONE=$(grep -E '^[[:space:]]*config [A-Z0-9_]*NONE$' "$D/Kconfig" | awk '{print $2}' | head -n1 || true)
+          [ -n "$NONE" ] || { echo "❌ Opsi tanpa-auto tidak ditemukan:"; cat "$D/Kconfig"; exit 1; }
+          echo "CONFIG_${NONE}=y" >> "$DEFCONFIG_PATH"
+          echo "✔ Kprofiles ditambahkan (CONFIG_${NONE}=y)"
+
+      - name: "🚀 Apply BBRv3 (CachyOS 7.3/bbr3)"
+        if: ${{ github.event.inputs.bbrVersion == 'bbr3' }}
+        run: |
+          set -euo pipefail
+          cd "$KDIR"
+          REPORT="$GITHUB_WORKSPACE/bbr3-report.txt"
+          : > "$REPORT"
+          PIN=a52f724cc56d9bbd996d87eee693cc21c2520777
+          URL=https://github.com/CachyOS/linux.git
+          PATCH="$RUNNER_TEMP/bbr3.patch"
+          W="$RUNNER_TEMP/cachy-bbr3"
+          rm -rf "$W" && mkdir -p "$W"
+          git -C "$W" init -q && git -C "$W" remote add origin "$URL"
+          git -C "$W" fetch -q --depth=3 --filter=blob:none origin "$PIN" \
+            || git -C "$W" fetch -q --depth=3 --filter=blob:none origin "refs/heads/7.3/bbr3"
+          git -C "$W" diff --binary FETCH_HEAD~2 FETCH_HEAD > "$PATCH"
+          [ -s "$PATCH" ] || { echo "❌ patch BBRv3 kosong"; exit 1; }
+
+          if ! patch -p1 -F2 -N --no-backup-if-mismatch < "$PATCH" > "$RUNNER_TEMP/bbr3.out" 2>&1; then
+            cat "$RUNNER_TEMP/bbr3.out" | tee -a "$REPORT"
+            echo "❌ patch BBRv3 gagal diterapkan"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/bbr3.out" | tee -a "$REPORT"
+          if find . -name '*.rej' | grep -q .; then
+            echo "❌ Ada hunk ditolak (*.rej):"
+            find . -name '*.rej'
+            exit 1
+          fi
+
+          # Deteksi simbol Kconfig yang benar: patch bisa menambah TCP_CONG_BBR3
+          # atau mengubah tcp_bbr.c langsung (simbol tetap TCP_CONG_BBR).
+          if grep -q '^config TCP_CONG_BBR3' net/ipv4/Kconfig; then
+            echo "BBR_SYM=BBR3" >> "$GITHUB_ENV"
+            echo "BBR_NAME=bbr3" >> "$GITHUB_ENV"
+          else
+            echo "BBR_SYM=BBR" >> "$GITHUB_ENV"
+            echo "BBR_NAME=bbr" >> "$GITHUB_ENV"
+          fi
+          echo "BBR3_ON=yes" >> "$GITHUB_ENV"
+
+      - name: "🌐 Apply TCP congestion (BBR / Westwood)"
+        run: |
+          set -euo pipefail
+          CFG="$DEFCONFIG_PATH"
+          set_cfg() { sed -i -E "/^(# )?$1[= ]/d" "$CFG"; echo "$1=$2" >> "$CFG"; }
+
+          if [ "$IN_BBR" != "no" ] || [ "$IN_WESTWOOD" != "no" ]; then
+            set_cfg CONFIG_TCP_CONG_ADVANCED y
+            set_cfg CONFIG_TCP_CONG_CUBIC y
+          fi
+
+          SYM="${BBR_SYM:-BBR}"
+          NAME="${BBR_NAME:-bbr}"
+          case "$IN_BBR" in
+            bbr3)
+              set_cfg "CONFIG_TCP_CONG_${SYM}" y
+              if [ "$SYM" = "BBR3" ]; then
+                sed -i -E '/^(# )?CONFIG_TCP_CONG_BBR[= ]/d' "$CFG"
+                echo '# CONFIG_TCP_CONG_BBR is not set' >> "$CFG"
+              fi
+              set_cfg CONFIG_NET_SCH_FQ y
+              ;;
+            bbr)
+              set_cfg CONFIG_TCP_CONG_BBR y
+              set_cfg CONFIG_NET_SCH_FQ y
+              ;;
+          esac
+
+          if [ "$IN_WESTWOOD" != "no" ]; then
+            set_cfg CONFIG_TCP_CONG_WESTWOOD y
+          fi
+
+          DEF=""
+          if [ "$IN_WESTWOOD" = "default" ]; then
+            DEF="westwood"
+          elif [ "$IN_BBR" = "bbr3" ]; then
+            DEF="$NAME"
+          elif [ "$IN_BBR" = "bbr" ]; then
+            DEF="bbr"
+          fi
+          if [ -n "$DEF" ]; then
+            sed -i -E '/^(# )?CONFIG_DEFAULT_(BIC|CUBIC|HTCP|HYBLA|VEGAS|VENO|WESTWOOD|DCTCP|CDG|BBR|BBR3|RENO|TCP_CONG)[= ]/d' "$CFG"
+            echo "CONFIG_DEFAULT_$(echo "$DEF" | tr a-z A-Z)=y" >> "$CFG"
+            echo "CONFIG_DEFAULT_TCP_CONG=\"$DEF\"" >> "$CFG"
+            echo "TCP_DEFAULT=$DEF" >> "$GITHUB_ENV"
+          fi
+
+      - name: "✍️ Identitas kernel (localversion bersih, opsional)"
+        if: ${{ github.event.inputs.cleanLocalversion == 'yes' }}
+        run: |
+          set -euo pipefail
+          cd "$KDIR"
+          CFG="$DEFCONFIG_PATH"
+          LV="-${KERNEL_NAME}"
+          case "$LV" in
+            *[!A-Za-z0-9._-]*) echo "❌ kernelName tidak valid untuk localversion: $LV"; exit 1 ;;
+          esac
+          sed -i -E '/^(# )?CONFIG_LOCALVERSION(_AUTO)?[= ]/d' "$CFG"
+          printf '%s\n' "CONFIG_LOCALVERSION=\"${LV}\"" "# CONFIG_LOCALVERSION_AUTO is not set" >> "$CFG"
+          rm -f .scmversion
+          if [ -f scripts/setlocalversion ]; then
+            sed -i "s/printf '%s' -dirty/printf '%s' ''/g" scripts/setlocalversion
+          fi
+          echo "✔ Localversion: ${LV} (tanpa git hash / -dirty)"
+
+      - name: "🩹 Fix ld.lld: buang -split-machine-functions"
+        run: |
+          set -uo pipefail
+          export PATH="$KBT_BIN:$CLANG_DIR/bin:$PATH"
+          cd src
+          for SYM in AUTOFDO_CLANG PROPELLER_CLANG; do
+            if grep -rqE --include='Kconfig*' "^config ${SYM}\b" kernel 2>/dev/null; then
+              sed -i -E "/^(# )?CONFIG_${SYM}[= ]/d" "$DEFCONFIG_PATH"
+              echo "# CONFIG_${SYM} is not set" >> "$DEFCONFIG_PATH"
+            fi
+          done
+          FILES=$(grep -rIl --exclude-dir=.git -e 'split-machine-functions' . 2>/dev/null || true)
+          for f in $FILES; do
+            sed -i -E \
+              -e 's/--?mllvm[ =]+-?split-machine-functions//g' \
+              -e 's/-plugin-opt=-?split-machine-functions//g' \
+              -e 's/-f(no-)?split-machine-functions//g' \
+              "$f"
+          done
+          exit 0
+
+      - name: "🩹 Fix -Werror (Clang baru: lib/base64.c constant-conversion)"
+        run: |
+          set -euo pipefail
+          sed -i -E '/^(# )?CONFIG_WERROR[= ]/d' "$DEFCONFIG_PATH"
+          echo '# CONFIG_WERROR is not set' >> "$DEFCONFIG_PATH"
+
+      - name: "🪪 Paksa identitas build (KBUILD_BUILD_USER/HOST)"
+        run: |
+          set -euo pipefail
+          cd "$KDIR"
+          F=scripts/mkcompile_h
+          [ -f "$F" ] || { echo "❌ $F tidak ditemukan"; exit 1; }
+          # Sisipkan di baris ke-2 supaya menang atas env/argumen apa pun dari ci/build.sh
+          sed -i "1a KBUILD_BUILD_USER='${KBUILD_BUILD_USER}'\nKBUILD_BUILD_HOST='${KBUILD_BUILD_HOST}'" "$F"
+          head -n 4 "$F"
+          echo "✔ Identitas build dipaksa: ${KBUILD_BUILD_USER}@${KBUILD_BUILD_HOST}"
+          echo "ℹ️ Sumber lama di ci/build.sh (hanya info):"
+          grep -nE "KBUILD_BUILD_(USER|HOST)" "$GITHUB_WORKSPACE/src/ci/build.sh" || echo "(tidak ada)"
+
+      - name: "🏗️ Build ${{ matrix.variant }}"
+        run: |
+          set +e
+          set -o pipefail
+          export PATH="$KBT_BIN:$CLANG_DIR/bin:$PATH"
+          export CLANG_DIR
+          export KBUILD_BUILD_USER KBUILD_BUILD_HOST
+          export KCFLAGS="${KCFLAGS:-} -Wno-error=constant-conversion -Wno-constant-conversion"
+          export LTO="$IN_LTO"
+          echo "✔ LTO: $LTO"
+          cd src
+          touch ../build.marker
+          VARIANT="noksu" bash ci/build.sh 2>&1 | tee ../build.log
+          RC=${PIPESTATUS[0]}
+          if [ "$RC" -ne 0 ]; then
+            {
+              echo "=== Konteks sebelum error make pertama ==="
+              grep -n -B 8 -m1 '\*\*\* ' ../build.log || true
+              echo
+              echo "=== Semua baris error ==="
+              grep -n -E '\*\*\* |error:|Error [0-9]+' ../build.log | tail -n 80 || true
+            } > ../build-errors.txt 2>&1 || true
+            {
+              echo "=== make --version ==="
+              make --version | head -n1
+              echo "=== which make ==="
+              command -v make
+              echo "=== scripts/Makefile.lib baris 365-385 ==="
+              sed -n '365,385p' kernel/scripts/Makefile.lib
+              echo "=== Kbuild/Makefile audio-kernel/ipc ==="
+              for f in $(find modules -path '*audio-kernel/ipc/Kbuild' -o -path '*audio-kernel/ipc/Makefile' | head -n 2); do
+                echo "--- $f"
+                head -n 70 "$f" | cat -A | sed 's/\$$//' | head -n 70
+              done
+            } > ../build-diag.txt 2>&1 || true
+            {
+              echo "### ❌ Ringkasan Error Build (${VARIANT})"
+              echo '```text'
+              cat ../build-errors.txt
+              echo '```'
+              echo '### 🔍 Diagnosa'
+              echo '```text'
+              cat ../build-diag.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit "$RC"
+          fi
+
+      - name: "🧪 Diagnosa root"
+        if: ${{ always() && matrix.variant == 'ksu' }}
+        run: |
+          set +e
+          echo "=== .config (root & dependensi) ==="
+          for c in $(find src -name .config -newer build.marker 2>/dev/null); do
+            echo "--- $c"
+            grep -nE "CONFIG_(KSU[A-Z_]*|KPROBES|HAVE_KPROBES|KPROBE_EVENTS|KALLSYMS|OVERLAY_FS|MODULES)[= ]" "$c" || echo "(tidak ada)"
+          done
+          echo "=== defconfig ==="
+          grep -nE "CONFIG_(KSU|KPROBES|OVERLAY_FS)" "$DEFCONFIG_PATH"
+          echo "=== drivers/Makefile & Kconfig ==="
+          grep -n "kernelsu" src/kernel/drivers/Makefile src/kernel/drivers/Kconfig || echo "(belum memuat kernelsu)"
+          ls -la src/kernel/drivers/kernelsu 2>&1 | head -n 3
+          echo "=== varian di ci/build.sh ==="
+          grep -nE "VARIANT|KSU" src/ci/build.sh | head -n 40
+          echo "=== build.log (root) ==="
+          grep -n -i "ksu\|kernelsu" build.log | head -n 30
+          exit 0
+
+      - name: "🔎 Cek root benar-benar ikut terbuild"
+        if: ${{ matrix.variant == 'ksu' }}
+        run: |
+          set -e
+          CFGS=$(find src -name .config -newer build.marker 2>/dev/null || true)
+          [ -n "$CFGS" ] || { echo "❌ .config tidak ditemukan"; exit 1; }
+          echo "$CFGS" | xargs grep -l '^CONFIG_KSU=y' >/dev/null 2>&1 || { echo "❌ CONFIG_KSU=y tidak aktif (lihat step Diagnosa root)"; exit 1; }
+          echo "✅ CONFIG_KSU=y aktif (${ROOT_TYPE})"
+          echo "$CFGS" | xargs grep -h '^CONFIG_KSU' | sort -u || true
+
+      - name: "🔎 Cek TCP & fitur tambahan"
+        run: |
+          set -e
+          CFG="src/out/.config"
+          if [ ! -f "$CFG" ]; then
+            CFG=$(find src -name .config -newer build.marker 2>/dev/null | head -n1 || true)
+          fi
+          [ -n "$CFG" ] && [ -f "$CFG" ] || { echo "❌ .config tidak ditemukan"; exit 1; }
+
+          if [ "$IN_BBR" = "bbr3" ]; then
+            SYM="${BBR_SYM:-BBR}"
+            grep -q "^CONFIG_TCP_CONG_${SYM}=y" "$CFG" || { echo "❌ CONFIG_TCP_CONG_${SYM} tidak aktif"; exit 1; }
+          elif [ "$IN_BBR" = "bbr" ]; then
+            grep -q '^CONFIG_TCP_CONG_BBR=y' "$CFG" || { echo "❌ CONFIG_TCP_CONG_BBR tidak aktif"; exit 1; }
+          fi
+
+          LTO_WANT=$(printf '%s' "$IN_LTO" | tr 'a-z' 'A-Z')
+          LTO_GOT=$(grep -oE '^CONFIG_LTO_CLANG_(FULL|THIN)=y' "$CFG" | sed 's/^CONFIG_LTO_CLANG_//; s/=y//' || true)
+          echo "ℹ️ LTO diminta: ${LTO_WANT} | di .config: ${LTO_GOT:-tidak ada}"
+          [ "$LTO_GOT" = "$LTO_WANT" ] || echo "::warning::LTO di .config (${LTO_GOT:-tidak ada}) berbeda dari pilihan ltoMode (${LTO_WANT})"
+
+          if [ "$IN_BBG" = "yes" ]; then
+            grep -q '^CONFIG_BBG=y' "$CFG" || { echo "❌ CONFIG_BBG tidak aktif"; exit 1; }
+          fi
+
+          if [ "$IN_TICK" != "default" ]; then
+            grep -q "^CONFIG_HZ=${IN_TICK%Hz}$" "$CFG" || { echo "❌ CONFIG_HZ tidak sesuai"; exit 1; }
+          fi
+
+          if [ "$IN_KPROFILES" = "yes" ]; then
+            grep -q '^CONFIG_KPROFILES=y' "$CFG" || { echo "❌ CONFIG_KPROFILES tidak aktif"; exit 1; }
+          fi
+
+          if [ "$IN_EXTRA" = "yes" ]; then
+            for sym in LRU_GEN LRU_GEN_ENABLED ZRAM_DEF_COMP_LZ4 PM_WAKELOCKS WQ_POWER_EFFICIENT_DEFAULT OVERLAY_FS KALLSYMS_ALL; do
+              grep -q "^CONFIG_${sym}=y" "$CFG" || echo "::warning::CONFIG_${sym} tidak aktif di .config (simbol mungkin tidak ada di kernel ini)"
+            done
+            grep -q '^CONFIG_ZRAM_DEF_COMP="lz4"' "$CFG" || echo "::warning::zram default compressor bukan lz4 di .config"
+          fi
+          if [ "$VARIANT" = "ksu" ] && [ "$IN_NOMOUNT" = "yes" ]; then
+            grep -q '^CONFIG_NOMOUNT=y' "$CFG" || { echo "❌ CONFIG_NOMOUNT tidak aktif di .config"; exit 1; }
+            find src -type f -name 'nomount.o' | grep -q . \
+              || echo "::warning::nomount.o tidak ditemukan di tree build (periksa apakah ikut terkompilasi)"
+            echo "✔ NoMount built-in: CONFIG_NOMOUNT=y"
+          fi
+          echo "✅ Semua cek config lolos"
+
+      - name: "🔎 Cari zip hasil build"
+        run: |
+          set -e
+          cd src
+          FIRST=$(find out-release -maxdepth 1 -type f -name '*.zip' -newer ../build.marker 2>/dev/null | head -n 1 || true)
+          [ -n "$FIRST" ] || { echo "❌ Zip tidak ditemukan"; ls -la out-release 2>/dev/null || true; exit 1; }
+          echo "BUILT_ZIP=$(pwd)/${FIRST#./}" >> "$GITHUB_ENV"
+
+      - name: "✅ Verifikasi Image hasil build"
+        run: |
+          set +e
+          WORK="$RUNNER_TEMP/verify"
+          rm -rf "$WORK" && mkdir -p "$WORK"
+          IMG_PATH=$(unzip -Z1 "$BUILT_ZIP" | grep -E '(^|/)Image(\.[a-z0-9]+)?$' | head -n1)
+          if [ -z "$IMG_PATH" ]; then
+            echo "::warning::Image tidak ditemukan di zip, verifikasi Image dilewati"
+            exit 0
+          fi
+          unzip -p "$BUILT_ZIP" "$IMG_PATH" > "$WORK/Image.raw"
+          case "$IMG_PATH" in
+            *.gz) zcat "$WORK/Image.raw" > "$WORK/Image" ;;
+            *)    mv "$WORK/Image.raw" "$WORK/Image" ;;
+          esac
+          LINE=$(strings "$WORK/Image" | grep -m1 'Linux version ' || true)
+          echo "ℹ️ $LINE"
+          CV=$(echo "$CLANG_VERSION" | grep -oE 'clang version [0-9]+(\.[0-9]+)*' | head -n1 | grep -oE '[0-9]+(\.[0-9]+)*')
+          if [ -n "$CV" ] && echo "$LINE" | grep -qF "$CV"; then
+            echo "✔ Image dikompilasi dengan clang $CV"
+          else
+            echo "::warning::Versi clang ($CV) tidak terlihat di string Linux version"
+          fi
+          echo "$LINE" | grep -qi 'dirty' && echo "::warning::String kernel mengandung 'dirty'"
+          echo "$LINE" | grep -qF "${KBUILD_BUILD_USER}@${KBUILD_BUILD_HOST}" && echo "✔ Build by: ${KBUILD_BUILD_USER}@${KBUILD_BUILD_HOST}" \
+            || echo "::warning::KBUILD_BUILD_USER@HOST (${KBUILD_BUILD_USER}@${KBUILD_BUILD_HOST}) tidak terlihat di Image"
+          if [ "$IN_BBR" = "bbr3" ]; then
+            strings "$WORK/Image" | grep -qx 'bbr3' && echo "✔ BBRv3 terdeteksi di Image" \
+              || echo "::warning::String bbr3 tidak ditemukan di Image (mungkin simbol tetap 'bbr')"
+          fi
+          if [ "$VARIANT" = "ksu" ]; then
+            strings "$WORK/Image" | grep -qiE 'kernelsu|ksu_' && echo "✔ Root terdeteksi di Image" \
+              || echo "::warning::String KernelSU/ksu tidak ditemukan di Image"
+          else
+            strings "$WORK/Image" | grep -qiE 'kernelsu' && echo "::warning::Varian noksu ternyata memuat string KernelSU"
+          fi
+          CMDS=$(find src -type f \( -name '.core.o.cmd' -o -name '.fair.o.cmd' \) 2>/dev/null | head -n3)
+          if [ -n "$CMDS" ] && [ "$IN_OPT" != "default" ]; then
+            case "$IN_OPT" in O2) W=O2; X=O3 ;; O3) W=O3; X=O2 ;; *) W=Os; X=O3 ;; esac
+            for f in $CMDS; do
+              if grep -q -- " -$W " "$f" && ! grep -q -- " -$X " "$f"; then
+                echo "✔ -$W terbukti di $f"
+              else
+                echo "::warning::$f tidak jelas memakai -$W"
+              fi
+            done
+          fi
+          exit 0
+
+      - name: "📦 Repack: nama + kredit + installer"
+        run: |
+          set -e
+          BUILD_TIME=$(date +%Y%m%d-%H%M)
+          if [ "$VARIANT" = "ksu" ]; then
+            case "$ROOT_TYPE" in
+              bakasu) ROOT_LABEL="BakaSU" ;;
+              finasu) ROOT_LABEL="FinaSU" ;;
+              *)      ROOT_LABEL="KSU-Next" ;;
+            esac
+          else
+            ROOT_LABEL="NoKSU"
+          fi
+          TCP_TAG=""
+          if [ "$IN_BBR" = "bbr3" ]; then TCP_TAG="_BBRv3"; fi
+          if [ "$IN_BBR" = "bbr" ]; then TCP_TAG="_BBR"; fi
+          if [ "$IN_WESTWOOD" != "no" ]; then TCP_TAG="${TCP_TAG}_WW"; fi
+          if [ "$VARIANT" = "ksu" ] && [ "$IN_NOMOUNT" = "yes" ]; then TCP_TAG="${TCP_TAG}_NoMount"; fi
+
+          if [ "$IN_REPACK" != "yes" ]; then
+            cp "$BUILT_ZIP" "./$(basename "$BUILT_ZIP")"
+            echo "ZIP_PATH=$(pwd)/$(basename "$BUILT_ZIP")" >> "$GITHUB_ENV"
+            echo "ZIP_NAME=$(basename "$BUILT_ZIP")" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
+          rm -rf repack && mkdir repack && cd repack
+          unzip -q "$BUILT_ZIP"
+
+          if [ -f anykernel.sh ]; then
+            sed -i "s|^kernel\.string=.*|kernel.string=${KERNEL_NAME} Kernel 7.3|" anykernel.sh
+
+            if [ "$IN_DEVCHECK" = "yes" ]; then
+              if grep -q '^do\.devicecheck=' anykernel.sh; then
+                sed -i '/^device\.name[0-9]*=/d' anykernel.sh
+                sed -i 's/^do\.devicecheck=.*/do.devicecheck=1\ndevice.name1=sapphire\ndevice.name2=sapphiren/' anykernel.sh
+                echo "✔ Device check: sapphire, sapphiren"
+              else
+                echo "::warning::do.devicecheck tidak ada di anykernel.sh, device check dilewati"
+              fi
+            fi
+
+            sh -n anykernel.sh || { echo "❌ anykernel.sh rusak setelah diubah"; exit 1; }
+          fi
+
+          {
+            echo "$KERNEL_NAME Kernel 7.3 - Redmi Note 13 4G (sapphire, sapphiren)"
+            echo "- Angelpro09xd: FirstKernel-4-Sapphire (kernel 7.3)"
+            echo "- osm0sis: AnyKernel3"
+            if [ "$VARIANT" = "ksu" ]; then
+              case "$ROOT_TYPE" in
+                bakasu) echo "- Baka-SU: BakaSU (root)" ;;
+                finasu) echo "- LyraVoid: FinaSU (root)" ;;
+                *)      echo "- rifsxd: KernelSU-Next (root)" ;;
+              esac
+            fi
+            if [ "$IN_BBR" = "bbr3" ]; then echo "- Google / CachyOS: TCP BBRv3"; fi
+            if [ "$IN_WESTWOOD" != "no" ]; then echo "- Saverio Mascolo dkk: TCP Westwood+"; fi
+            if [ "$IN_BBG" = "yes" ]; then echo "- vc-teahouse: Baseband-guard"; fi
+            if [ "$IN_KPROFILES" = "yes" ]; then echo "- Dakkshesh (beakthoven): Kprofiles"; fi
+            if [ "$VARIANT" = "ksu" ] && [ "$IN_NOMOUNT" = "yes" ]; then echo "- maxsteeel: NoMount"; fi
+            if [ -n "${CLANG_CREDIT_LABEL:-}" ]; then echo "- $CLANG_CREDIT_LABEL: compiler"; fi
+            echo "- HiiHuu: workflow builder"
+            echo "License: GPLv2"
+          } > CREDITS.txt
+
+          ZIP_NAME="${ZIP_BASE}-Kernel_7.3_${ROOT_LABEL}${TCP_TAG}_${IN_LTO}_${SRC_COMMIT}_${BUILD_TIME}.zip"
+          zip -r9 "../$ZIP_NAME" . -x '.git/*'
+          cd ..
+          echo "ZIP_PATH=$(pwd)/$ZIP_NAME" >> "$GITHUB_ENV"
+          echo "ZIP_NAME=$ZIP_NAME" >> "$GITHUB_ENV"
+
+      - name: "🧾 Ringkasan hasil"
+        if: ${{ always() }}
+        run: |
+          set +e
+          {
+            echo "### 📦 Hasil (${VARIANT})"
+            echo "- Source: Linux ${SRC_VERSION:-?} @ \`${SRC_COMMIT:-?}\`"
+            echo "- Clang: ${CLANG_CREDIT_DETAIL:-?}"
+            echo "- LTO: ${IN_LTO:-thin}"
+            [ "$VARIANT" = "ksu" ] && echo "- Root: ${ROOT_TYPE} @ ${KSU_REF_USED:-?} (${KSU_HASH:-?}), hook-up repo: ${ROOT_HOOK_PATCH:-no}"
+            [ "$VARIANT" = "ksu" ] && [ "${NOMOUNT_ON:-no}" = "yes" ] && echo "- NoMount: ${NOMOUNT_VER:-?}"
+            if [ -n "${ZIP_PATH:-}" ] && [ -f "$ZIP_PATH" ]; then
+              echo "- Zip: \`${ZIP_NAME}\`"
+              echo "- SHA256: \`$(sha256sum "$ZIP_PATH" | cut -d' ' -f1)\`"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+
+      - name: "📤 Upload zip"
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ZIP_NAME }}
+          path: ${{ env.ZIP_PATH }}
+          retention-days: 7
+
+      - name: "📤 Upload log build"
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-log-${{ matrix.variant }}
+          path: |
+            build.log
+            build-errors.txt
+            build-diag.txt
+            bbr3-report.txt
+            nomount-setup.log
+          retention-days: 3
+          if-no-files-found: ignore
