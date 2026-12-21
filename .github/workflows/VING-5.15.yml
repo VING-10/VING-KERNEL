@@ -1,6 +1,7 @@
 name: "VING KERNEL BUILDER"
 
 env:
+  OUT_DIR: "out"
   KERNEL_VERSION: "5.15"
   ROOT_TYPE: ${{ github.event.inputs.rootType }}
 
@@ -1463,7 +1464,11 @@ jobs:
               fi
             done
           }
-          test -f out/dist/Image || fail "Image tidak ditemukan"
+          if [ ! -f out/dist/Image ]; then
+            echo "ℹ️ Mencari Image di lokasi lain (diagnosa):"
+            find out -maxdepth 5 -type f -name Image 2>/dev/null | head -n5 || true
+            fail "Image tidak ditemukan di out/dist (pastikan env OUT_DIR=out ada di bagian atas workflow)"
+          fi
           if strings out/dist/Image | grep -m1 'Linux version 5\.15' | grep -qi 'dirty'; then
             fail "String kernel masih mengandung 'dirty'"
           fi
