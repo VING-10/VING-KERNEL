@@ -1,7 +1,6 @@
-name: "VING Kernel Builder (FinaSU / BakaSU / KernelSU-Next)"
+name: "VING KERNEL BUILDER"
 
 env:
-  OUT_DIR: "out"
   KERNEL_VERSION: "5.15"
   ROOT_TYPE: ${{ github.event.inputs.rootType }}
 
@@ -142,6 +141,14 @@ on:
           - "reflex"
           - "vorpal"
           - "no"
+      ltoMode:
+        description: "Mode LTO: thin (bawaan, cepat, hemat RAM) | full (lebih lambat dan boros RAM, jalankan satu build dulu untuk uji)"
+        required: true
+        type: choice
+        default: "thin"
+        options:
+          - "thin"
+          - "full"
 
 jobs:
   Build-Kernel:
@@ -157,7 +164,7 @@ jobs:
       kernelName: common
       WORK_DIR: ${{ github.workspace }}
       SRC_URL: ${{ (matrix.source == 'google' && 'https://android.googlesource.com/kernel/common') || (matrix.source == 'clo' && 'https://github.com/Codename-riho/Kernel_builder') || (matrix.source == 'saroj' && 'https://github.com/saroj-nokia/kernel_xiaomi_sapphire') || (matrix.source == 'angel' && 'https://github.com/The-Angel-Place-Sapphire/kernel_xiaomi_sapphire') || github.event.inputs.kernelSourceURL }}
-      SRC_BRANCH: ${{ ((github.event.inputs.kernelSource != 'both' || matrix.source == 'google') && github.event.inputs.kernelBranch) || (matrix.source == 'google' && 'android13-5.15-lts') || (matrix.source == 'clo' && 'GKICA') || ((matrix.source == 'saroj' || matrix.source == 'angel') && 'lineage-23.2') || '' }}
+      SRC_BRANCH: ${{ (matrix.source == 'google' && 'android13-5.15-lts') || (matrix.source == 'clo' && 'GKICA') || ((matrix.source == 'saroj' || matrix.source == 'angel') && 'lineage-23.2') || '' }}
 
     steps:
       - name: "🧪 Validasi input (kernelName, source & root)"
@@ -212,6 +219,7 @@ jobs:
             echo "| Source | \`${SRC_URL}\` |"
             echo "| Branch/tag | \`${SRC_BRANCH:-default}\` |"
             echo "| Root | **${ROOT_TYPE}** |"
+            echo "| LTO | **${{ github.event.inputs.ltoMode || 'thin' }}** |"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: "✨ Setup workspace"
@@ -220,15 +228,22 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y repo rsync aria2 zstd gawk build-essential binutils libssl-dev libelf-dev libncurses-dev libtinfo6 libxml2 libzstd1 zlib1g libncurses6 bc flex bison jq python3
 
-      - name: "📐 Setup SWAP 15GB"
-        uses: pierotofy/set-swap-space@master
-        with:
-          swap-size-gb: 15
-
-      - name: "📐 Tune Swap"
+      - name: "📐 Bersihkan disk + SWAP besar"
         run: |
-          echo "vm.swappiness=80" | sudo tee -a /etc/sysctl.conf
-          sudo sysctl -p
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune -af >/dev/null 2>&1 || true
+          AVAIL=$(df --output=avail -BG / | tail -n1 | tr -dc '0-9')
+          SIZE=$((AVAIL - 35))
+          [ "$SIZE" -gt 32 ] && SIZE=32
+          [ "$SIZE" -lt 16 ] && SIZE=16
+          sudo swapoff -a
+          sudo rm -f /swapfile
+          sudo fallocate -l "${SIZE}G" /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+          sudo sysctl -w vm.swappiness=80
+          nproc; free -h; df -h /
 
       - name: "🌟 Clone kernel source"
         working-directory: ./${{ env.kernelDir }}
@@ -240,10 +255,8 @@ jobs:
       - name: "🔖 Cek versi source kernel"
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         env:
-          IN_REQ_SUBLEVEL: ""
           IN_SRC_URL: ${{ env.SRC_URL }}
           IN_SRC_BRANCH: ${{ env.SRC_BRANCH }}
-          IN_SOURCE: ${{ matrix.source }}
         run: |
           set -uo pipefail
           mk() { awk -v k="$1" '$1==k && $2=="=" {print $3; exit}' Makefile; }
@@ -268,28 +281,6 @@ jobs:
           if [ "$V.$P" != "${KERNEL_VERSION}" ]; then
             echo "❌ Workflow ini khusus ${KERNEL_VERSION}, source ini ${V}.${P}"
             exit 1
-          fi
-          REQ=$(printf '%s' "${IN_REQ_SUBLEVEL:-}" | tr -d '[:space:]')
-          REQ="${REQ#${V}.${P}.}"
-          if { [ "${IN_SOURCE:-google}" = "clo" ] || [ "${IN_SOURCE:-google}" = "saroj" ] || [ "${IN_SOURCE:-google}" = "angel" ]; } && [ -n "$REQ" ]; then
-            echo "ℹ️ Source ${IN_SOURCE}: requireSublevel (${REQ}) dilewati, versi terbaru di branch dipakai apa adanya (${SRC_VERSION})"
-            REQ=""
-          fi
-          if [ -n "$REQ" ]; then
-            case "$REQ" in
-              *[!0-9]*) echo "❌ requireSublevel harus angka, contoh 227"; exit 1 ;;
-            esac
-            if [ "$S" != "$REQ" ]; then
-              echo "❌ Source ini ${V}.${P}.${S}, bukan ${V}.${P}.${REQ}."
-              echo "   Untuk memakai versi ini, ubah atau kosongkan IN_REQ_SUBLEVEL di file yml."
-              if printf '%s' "$IN_SRC_URL" | grep -qi 'googlesource.com'; then
-                echo "ℹ️ Tag android13-${V}.${P}.* terbaru di source ini:"
-                git ls-remote --tags --refs "$IN_SRC_URL" "android13-${V}.${P}.*" 2>/dev/null \
-                  | awk '{sub("refs/tags/","",$2); print "   " $2}' | sort -V | tail -n8 || true
-              fi
-              exit 1
-            fi
-            echo "✔ SUBLEVEL sesuai: ${V}.${P}.${REQ}"
           fi
 
       - name: "🩹 Fixup CLO"
@@ -623,12 +614,9 @@ jobs:
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          IN_KSU_REPO: ${{ github.event.inputs.ksuRepo }}
-          IN_KSU_REF: ${{ github.event.inputs.ksuRef }}
         run: |
           set -euo pipefail
-          KSU_REPO="${IN_KSU_REPO:-LyraVoid/FinaSU}"
-          REQ_REF="${IN_KSU_REF:-auto}"
+          KSU_REPO="LyraVoid/FinaSU"
           AUTH=()
           [ -n "${GITHUB_TOKEN:-}" ] && AUTH=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
           api() {
@@ -641,17 +629,9 @@ jobs:
               | awk '{sub("refs/tags/","",$2); print $2}' \
               | grep -E '^v[0-9]+(\.[0-9]+)*$' | head -n1 || true)
           fi
-          case "$REQ_REF" in
-            ""|auto|latest|release)
-              [ -n "$LATEST_TAG" ] || { echo "❌ Tidak bisa menentukan rilis terbaru ${KSU_REPO}. Isi ksuRef manual (tag/branch)."; exit 1; }
-              REF="$LATEST_TAG"
-              echo "✔ ksuRef=auto -> rilis stabil terbaru: $REF"
-              ;;
-            *)
-              REF="$REQ_REF"
-              echo "ℹ️ ksuRef manual: $REF (rilis terbaru saat ini: ${LATEST_TAG:-tidak diketahui})"
-              ;;
-          esac
+          [ -n "$LATEST_TAG" ] || { echo "❌ Tidak bisa menentukan rilis terbaru ${KSU_REPO}."; exit 1; }
+          REF="$LATEST_TAG"
+          echo "✔ FinaSU: rilis stabil terbaru: $REF"
           rm -rf FinaSU drivers/kernelsu
           git clone "https://github.com/${KSU_REPO}" FinaSU || { echo "❌ Gagal clone https://github.com/${KSU_REPO}"; exit 1; }
           if ! git -C FinaSU checkout --detach "$REF" 2>/dev/null; then
@@ -668,18 +648,10 @@ jobs:
           echo "✔ FinaSU: ${KSU_REPO}@${REF} (${KSU_DESC}, ${KSU_HASH})"
           test -d FinaSU/kernel || { echo "❌ FinaSU/kernel tidak ada"; exit 1; }
           test -f FinaSU/kernel/Kconfig || { echo "❌ FinaSU/kernel/Kconfig tidak ada"; exit 1; }
-          SIG="${IN_KSU_SIGNATURE:-}"
-          SIZE=""; HASH=""
-          if [ -n "$SIG" ]; then
-            case "$SIG" in
-              ?*:?*) SIZE="${SIG%%:*}"; HASH="${SIG#*:}" ;;
-              *) echo "❌ signature harus berformat size:hash"; exit 1 ;;
-            esac
-          fi
-          SIG_SRC="override manual"
+          SIZE=""; HASH=""; SIG_SRC=""
           if [ -z "$SIZE" ] || [ -z "$HASH" ]; then
-            APK_URL="${IN_MANAGER_APK_URL:-}"
-            if [ -z "$APK_URL" ] && [ -n "$REL_JSON" ]; then
+            APK_URL=""
+            if [ -n "$REL_JSON" ]; then
               APK_URL=$(printf '%s' "$REL_JSON" | jq -r '[.assets[]?.browser_download_url | select(test("\\.apk$";"i")) | select(test("debug|unsigned";"i")|not)] | .[0] // empty' 2>/dev/null || true)
             fi
             if [ -n "$APK_URL" ]; then
@@ -828,39 +800,64 @@ jobs:
             echo "- Pasang manager dari rilis: https://github.com/${KSU_REPO}/releases (pilih versi yang sama dengan \`${REF}\`)"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: "🛡️ Add BakaSU / KernelSU-Next (root = bakasu | ksunext, built-in bukan LKM)"
-        if: ${{ matrix.variant == 'ksu' && github.event.inputs.rootType != 'finasu' }}
+      - name: "🛡️ Add BakaSU (root = bakasu, built-in bukan LKM)"
+        if: ${{ matrix.variant == 'ksu' && github.event.inputs.rootType == 'bakasu' }}
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
-        env:
-          IN_KSU_REPO: ${{ github.event.inputs.ksuRepo }}
-          IN_KSU_REF: ${{ github.event.inputs.ksuRef }}
         run: |
           set -euo pipefail
-          if [ "$ROOT_TYPE" = "bakasu" ]; then
-            NAME="BakaSU"; DIR="BakaSU"
-            KSU_REPO="${IN_KSU_REPO:-Baka-SU/BakaSU}"
-            KSU_REF="${IN_KSU_REF:-main}"
+          NAME="BakaSU"; DIR="BakaSU"
+          KSU_REPO="Baka-SU/BakaSU"
+          KSU_REF="main"
+          rm -rf "$DIR"
+          git clone "https://github.com/${KSU_REPO}" "$DIR" || {
+            echo "❌ Gagal clone https://github.com/${KSU_REPO}"
+            exit 1
+          }
+          if ! git -C "$DIR" checkout "$KSU_REF" 2>/dev/null; then
+            git -C "$DIR" fetch --depth=1 origin "$KSU_REF" || {
+              echo "❌ Ref '$KSU_REF' tidak ditemukan. Branch yang tersedia:"
+              git -C "$DIR" branch -r
+              exit 1
+            }
+            git -C "$DIR" checkout FETCH_HEAD
+          fi
+          KSU_HASH=$(git -C "$DIR" rev-parse --short=12 HEAD)
+          echo "✔ ${NAME}: ${KSU_REPO}@${KSU_REF} (${KSU_HASH})"
+          test -f "$DIR/kernel/Kconfig" || { echo "❌ $DIR/kernel/Kconfig tidak ada"; exit 1; }
+          ln -sfn "../$DIR/kernel" drivers/kernelsu
+          grep -q "kernelsu" drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
+          grep -q "kernelsu" drivers/Kconfig  || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          test -f drivers/kernelsu/Kconfig || { echo "❌ Symlink kernelsu rusak"; exit 1; }
+          CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
+          sed -i '/^CONFIG_KSU\(=\|_\)/d' "$CONFIG_FILE"
+          if [ "${{ github.event.inputs.useSusfs }}" = "yes" ]; then
+            OPTS="CONFIG_KSU=y CONFIG_KSU_SUSFS=y"
           else
-            NAME="KernelSU-Next"; DIR="KernelSU"
-            KSU_REPO="${IN_KSU_REPO:-pershoot/KernelSU-Next}"
-            KSU_REF="${IN_KSU_REF:-dev-susfs}"
-            if [ "${{ github.event.inputs.useSusfs }}" != "yes" ] \
-               && [ "$KSU_REPO" = "pershoot/KernelSU-Next" ] && [ "$KSU_REF" = "dev-susfs" ]; then
-              KSU_REPO="KernelSU-Next/KernelSU-Next"
-              KSU_REF="dev"
-              echo "ℹ️ SUSFS=no -> memakai ${KSU_REPO}@${KSU_REF}"
-            fi
+            OPTS="CONFIG_KSU=y CONFIG_KPROBES=y CONFIG_HAVE_KPROBES=y CONFIG_KPROBE_EVENTS=y CONFIG_KSU_TRACEPOINT_HOOK=y"
+          fi
+          printf '%s\n' $OPTS >> "$CONFIG_FILE"
+          echo "KSU_HASH=$KSU_HASH" >> $GITHUB_ENV
+          echo "KSU_TAG=$KSU_REF" >> $GITHUB_ENV
+
+      - name: "🛡️ Add KernelSU-Next (root = ksunext, built-in bukan LKM)"
+        if: ${{ matrix.variant == 'ksu' && github.event.inputs.rootType == 'ksunext' }}
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        run: |
+          set -euo pipefail
+          NAME="KernelSU-Next"; DIR="KernelSU"
+          if [ "${{ github.event.inputs.useSusfs }}" = "yes" ]; then
+            KSU_REPO="pershoot/KernelSU-Next"
+            KSU_REF="dev-susfs"
+          else
+            KSU_REPO="KernelSU-Next/KernelSU-Next"
+            KSU_REF="dev"
+            echo "ℹ️ SUSFS=no -> memakai ${KSU_REPO}@${KSU_REF}"
           fi
           rm -rf "$DIR"
           git clone "https://github.com/${KSU_REPO}" "$DIR" || {
-            echo "❌ Gagal clone https://github.com/${KSU_REPO} (pastikan ksuRepo benar)"
+            echo "❌ Gagal clone https://github.com/${KSU_REPO}"
             exit 1
           }
-          if [ "$KSU_REF" = "latest" ]; then
-            KSU_REF=$(git -C "$DIR" tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+(\.[0-9]+)*$' | head -n1 || true)
-            [ -n "$KSU_REF" ] || { echo "❌ Tidak ada tag rilis di ${KSU_REPO}"; exit 1; }
-            echo "ℹ️ Tag rilis terbaru: $KSU_REF"
-          fi
           if ! git -C "$DIR" checkout "$KSU_REF" 2>/dev/null; then
             git -C "$DIR" fetch --depth=1 origin "$KSU_REF" || {
               echo "❌ Ref '$KSU_REF' tidak ditemukan. Branch yang tersedia:"
@@ -882,7 +879,6 @@ jobs:
             OPTS="CONFIG_KSU=y CONFIG_KSU_SUSFS=y"
           else
             OPTS="CONFIG_KSU=y CONFIG_KPROBES=y CONFIG_HAVE_KPROBES=y CONFIG_KPROBE_EVENTS=y"
-            if [ "$ROOT_TYPE" = "bakasu" ]; then OPTS="$OPTS CONFIG_KSU_TRACEPOINT_HOOK=y"; fi
           fi
           printf '%s\n' $OPTS >> "$CONFIG_FILE"
           echo "KSU_HASH=$KSU_HASH" >> $GITHUB_ENV
@@ -937,7 +933,7 @@ jobs:
           if [ "$ROOT_TYPE" = "ksunext" ]; then
             grep -rq 'KSU_SUSFS' KernelSU/kernel/Kconfig || {
               echo "❌ KSU_SUSFS tidak ada di Kconfig KernelSU-Next."
-              echo "   Pakai ksuRepo=pershoot/KernelSU-Next dan ksuRef=dev-susfs (atau branch lain yang berisi SUSFS)."
+              echo "   KernelSU-Next harus memakai pershoot/KernelSU-Next branch dev-susfs (atau branch lain yang berisi SUSFS)."
               exit 1
             }
           fi
@@ -1262,7 +1258,6 @@ jobs:
             echo "✔ Localversion: ${LV}"
           fi
           cat >> "$CONFIG_FILE" << 'EOF'
-          CONFIG_KALLSYMS=y
           CONFIG_TMPFS_XATTR=y
           CONFIG_TMPFS_POSIX_ACL=y
           EOF
@@ -1344,7 +1339,7 @@ jobs:
           VER="${LOCAL_VER_CLEAN:-}"
           cat > scripts/setlocalversion << EOF
           #!/bin/sh
-          # Cryo: fixed short localversion (ignore git tags/dirty)
+          # VING: fixed short localversion (ignore git tags/dirty)
           printf '%s' "$VER"
           EOF
           chmod +x scripts/setlocalversion
@@ -1424,12 +1419,16 @@ jobs:
           EXTRA_LD=""
           [ -x "$CLANG_BIN_DIR/ld.lld" ] && EXTRA_LD="LD=ld.lld"
           ld.lld --version || { echo "❌ ld.lld tidak bisa dijalankan sebelum build"; exit 1; }
-          export LTO=thin
+          export LTO="${{ github.event.inputs.ltoMode || 'thin' }}"
+          echo "✔ LTO: $LTO"
+          JOBS=$(nproc --all)
+          [ "$LTO" = "full" ] && [ "$JOBS" -gt 1 ] && JOBS=$((JOBS - 1))
+          echo "✔ Job paralel: $JOBS"
           export BUILD_CONFIG=${{ env.kernelDir }}/${{ env.kernelName }}/build.config.gki.aarch64
           [ "${{ github.event.inputs.rootType }}" = "finasu" ] && export SKIP_MRPROPER=1
           : > "$RUNNER_TEMP/build.log"
           run_build() {
-            build/build.sh -j$(nproc --all) $EXTRA_LD HOSTCC=/usr/bin/gcc HOSTCXX=/usr/bin/g++ HOSTLD=/usr/bin/ld HOSTAR=/usr/bin/ar HOSTCFLAGS= HOSTLDFLAGS= "$@" 2>&1 | tee -a "$RUNNER_TEMP/build.log"
+            build/build.sh -j"$JOBS" $EXTRA_LD HOSTCC=/usr/bin/gcc HOSTCXX=/usr/bin/g++ HOSTLD=/usr/bin/ld HOSTAR=/usr/bin/ar HOSTCFLAGS= HOSTLDFLAGS= "$@" 2>&1 | tee -a "$RUNNER_TEMP/build.log"
           }
           if ! run_build "${KSU_ARGS[@]}"; then
             if grep -q 'UAPI headers missing' "$RUNNER_TEMP/build.log"; then
@@ -1479,6 +1478,12 @@ jobs:
           CFG=$(find out -type f -name .config -path '*common*' | head -n1)
           echo "ℹ️ .config: ${CFG:-tidak ditemukan}"
           [ -n "$CFG" ] && grep -E '^CONFIG_HZ(_[0-9]+)?=|^CONFIG_CC_OPTIMIZE|^CONFIG_CC_VERSION_TEXT=' "$CFG" || true
+          if [ -n "$CFG" ]; then
+            LTO_WANT=$(printf '%s' "${{ github.event.inputs.ltoMode || 'thin' }}" | tr 'a-z' 'A-Z')
+            LTO_GOT=$(grep -oE '^CONFIG_LTO_CLANG_(FULL|THIN)=y' "$CFG" | sed 's/^CONFIG_LTO_CLANG_//; s/=y//' || true)
+            echo "ℹ️ LTO diminta: ${LTO_WANT} | di .config: ${LTO_GOT:-tidak ada}"
+            [ "$LTO_GOT" = "$LTO_WANT" ] || echo "::warning::LTO di .config (${LTO_GOT:-tidak ada}) berbeda dari pilihan ltoMode (${LTO_WANT})"
+          fi
           if [ -n "$CFG" ]; then
             grep -E '^CONFIG_BBG|^CONFIG_LSM=' "$CFG" || true
             grep -q '^CONFIG_BBG=y' "$CFG" || fail "CONFIG_BBG tidak aktif di .config"
@@ -1620,7 +1625,6 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       IN_NAME: ${{ github.event.inputs.kernelName }}
-      IN_KSU_REPO: ${{ github.event.inputs.ksuRepo }}
       IN_SOURCE: ${{ github.event.inputs.kernelSource }}
       IN_VARIANT: ${{ github.event.inputs.buildKSU }}
       IN_KPROFILES: ${{ github.event.inputs.useKprofiles }}
@@ -1655,7 +1659,6 @@ jobs:
             ksunext) ROOT_LABEL="KernelSU-Next"; ROOT_CREDIT="rifsxd / pershoot (KernelSU-Next): root"; ROOT_URL="https://github.com/KernelSU-Next/KernelSU-Next (SUSFS: https://github.com/pershoot/KernelSU-Next)" ;;
             *)       ROOT_LABEL="FinaSU"; ROOT_CREDIT="LyraVoid / FinaSU: root"; ROOT_URL="https://github.com/LyraVoid/FinaSU" ;;
           esac
-          [ -z "${IN_KSU_REPO:-}" ] || ROOT_URL="https://github.com/${IN_KSU_REPO}"
           git init -q AnyKernel3
           git -C AnyKernel3 fetch -q --depth=1 https://github.com/topnotchfreaks/AnyKernel3 5f8f5be2b1ccd281b0b2d16166130933f3b696cb
           git -C AnyKernel3 checkout -q FETCH_HEAD
@@ -1828,7 +1831,7 @@ jobs:
             printf '%s' "$SRC_LINES" | sed 's/^/- /'
             if [ -n "$KSU_HASH" ]; then
               echo "- Root: ${ROOT_LABEL} ${KSU_TAG} (${KSU_HASH})"
-              [ "${ROOT_TYPE:-finasu}" = "finasu" ] && echo "- Manager: https://github.com/${IN_KSU_REPO:-LyraVoid/FinaSU}/releases"
+              [ "${ROOT_TYPE:-finasu}" = "finasu" ] && echo "- Manager: https://github.com/LyraVoid/FinaSU/releases"
             fi
             true
           } >> "$GITHUB_STEP_SUMMARY"
