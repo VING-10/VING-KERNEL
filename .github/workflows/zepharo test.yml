@@ -1551,7 +1551,11 @@ jobs:
           fi
           if [ "${{ github.event.inputs.useKprofiles }}" = "yes" ]; then
             [ -n "$CFG" ] && grep -q '^CONFIG_KPROFILES=y' "$CFG" || fail "CONFIG_KPROFILES tidak aktif di .config"
-            strings out/dist/Image | grep -q 'kp_tune\.' || fail "kp_tune tidak ada di Image"
+            if [ "${{ matrix.source }}" = "zepharo" ]; then
+              find out -type f -path '*drivers/misc/kprofiles/main.o' | grep -q . || fail "Kprofiles bawaan source tidak ikut terkompilasi"
+            else
+              strings out/dist/Image | grep -q 'kp_tune\.' || fail "kp_tune tidak ada di Image"
+            fi
             echo "✔ Kprofiles aktif"
           fi
           if [ "${{ matrix.variant }}" = "ksu" ] && [ "${{ github.event.inputs.useNomount }}" = "yes" ]; then
