@@ -1,0 +1,96 @@
+name: "Cek CLO Bengal (versi + fragment)"
+
+on:
+  workflow_dispatch:
+    inputs:
+      cloBranch:
+        description: "Branch CLO mentah (CodeLinaro msm-5.15)"
+        required: true
+        type: string
+        default: "kernel.lnx.5.15.r1-rel"
+      gkicaBranch:
+        description: "Branch GKICA (Codename-riho/Kernel_builder)"
+        required: true
+        type: string
+        default: "GKICA"
+
+jobs:
+  cek:
+    name: "Cek source"
+    runs-on: ubuntu-24.04
+    env:
+      CLO_BRANCH: ${{ github.event.inputs.cloBranch }}
+      GKICA_BRANCH: ${{ github.event.inputs.gkicaBranch }}
+    steps:
+      - name: "Cek CLO mentah vs GKICA"
+        run: |
+          set -uo pipefail
+
+          clone() {
+            local url="$1" br="$2" dir="$3"
+            for i in 1 2 3; do
+              git clone --depth=1 --branch "$br" "$url" "$dir" && return 0
+              echo "⚠️ Percobaan $i gagal, ulang 30 detik lagi..."
+              rm -rf "$dir"; sleep 30
+            done
+            return 1
+          }
+
+          mk() { awk -v k="$1" '$1==k && $2=="=" {print $3; exit}' "$2/Makefile"; }
+
+          report() {
+            local name="$1" dir="$2"
+            echo
+            echo "================ $name ================"
+            if [ ! -d "$dir" ]; then
+              echo "❌ clone gagal"
+              echo "| $name | clone gagal | - | - |" >> "$GITHUB_STEP_SUMMARY"
+              return
+            fi
+            local ver commit frag
+            ver="$(mk VERSION "$dir").$(mk PATCHLEVEL "$dir").$(mk SUBLEVEL "$dir")"
+            commit="$(git -C "$dir" rev-parse --short=12 HEAD)"
+            echo "Versi  : Linux $ver"
+            echo "Commit : $commit"
+            echo "--- isi arch/arm64/configs ---"
+            ls "$dir/arch/arm64/configs" 2>/dev/null | head -40
+            echo "--- isi arch/arm64/configs/vendor ---"
+            ls "$dir/arch/arm64/configs/vendor" 2>/dev/null | head -60 || echo "(tidak ada folder vendor)"
+            echo "--- file bengal ---"
+            frag="$(find "$dir/arch/arm64/configs" -iname '*bengal*' 2>/dev/null | sed "s|$dir/||" | tr '\n' ' ')"
+            echo "${frag:-(tidak ada)}"
+            echo "| $name | $ver | $commit | ${frag:-tidak ada} |" >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          {
+            echo "### 🔎 CLO mentah vs GKICA"
+            echo "| Source | Versi | Commit | File bengal |"
+            echo "|---|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          clone "https://git.codelinaro.org/clo/la/kernel/msm-5.15" "$CLO_BRANCH" clo
+          clone "https://github.com/Codename-riho/Kernel_builder" "$GKICA_BRANCH" gkica
+
+          report "CLO mentah ($CLO_BRANCH)" clo
+          report "GKICA ($GKICA_BRANCH)" gkica
+
+          echo
+          echo "================ Perbandingan fragment ================"
+          A="clo/arch/arm64/configs/vendor/bengal_GKI.config"
+          B="gkica/arch/arm64/configs/vendor/bengal_GKI.config"
+          if [ -f "$A" ] && [ -f "$B" ]; then
+            echo "Dua-duanya punya bengal_GKI.config"
+            diff -u "$A" "$B" | head -80 || true
+          elif [ -f "$A" ]; then
+            echo "Hanya CLO mentah yang punya bengal_GKI.config ($(wc -l < "$A") baris)"
+            echo "--- 60 baris pertama ---"; head -60 "$A"
+          elif [ -f "$B" ]; then
+            echo "Hanya GKICA yang punya bengal_GKI.config"
+          else
+            echo "Tidak ada yang punya vendor/bengal_GKI.config"
+          fi
+
+          {
+            echo
+            echo "Detail lengkap ada di log step ini."
+          } >> "$GITHUB_STEP_SUMMARY"
