@@ -1,0 +1,122 @@
+name: "Cek Zepharo vs Google GKI (versi + config)"
+
+on:
+  workflow_dispatch:
+    inputs:
+      zepharoBranch:
+        description: "Branch source Zepharo (topnotchfreaks/kernel_msm-5.15)"
+        required: true
+        type: string
+        default: "codelinaro"
+      googleBranch:
+        description: "Branch Google GKI pembanding"
+        required: true
+        type: string
+        default: "android13-5.15-lts"
+      defconfig:
+        description: "Nama defconfig yang dibandingkan"
+        required: true
+        type: string
+        default: "gki_defconfig"
+
+jobs:
+  cek:
+    name: "Cek source"
+    runs-on: ubuntu-24.04
+    env:
+      Z_URL: "https://github.com/topnotchfreaks/kernel_msm-5.15"
+      G_URL: "https://android.googlesource.com/kernel/common"
+      Z_BRANCH: ${{ github.event.inputs.zepharoBranch }}
+      G_BRANCH: ${{ github.event.inputs.googleBranch }}
+      DEFCONFIG: ${{ github.event.inputs.defconfig }}
+    steps:
+      - name: "Daftar branch Zepharo"
+        run: |
+          echo "### 🌿 Branch di repo Zepharo" >> "$GITHUB_STEP_SUMMARY"
+          git ls-remote --heads "$Z_URL" | awk '{sub("refs/heads/","",$2); print "- `" $2 "` (" substr($1,1,8) ")"}' | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: "Clone dua source"
+        run: |
+          clone() {
+            for i in 1 2 3; do
+              git clone --depth=1 --branch "$2" "$1" "$3" && return 0
+              rm -rf "$3"; sleep 30
+            done
+            return 1
+          }
+          clone "$Z_URL" "$Z_BRANCH" zepharo || { echo "❌ clone Zepharo gagal"; exit 1; }
+          clone "$G_URL" "$G_BRANCH" google  || { echo "❌ clone Google gagal"; exit 1; }
+
+      - name: "Versi dan fitur"
+        run: |
+          mk() { awk -v k="$1" '$1==k && $2=="=" {print $3; exit}' "$2/Makefile"; }
+          {
+            echo "### 🐧 Versi source"
+            echo "| Source | Versi | Commit | Tanggal commit |"
+            echo "|---|---|---|---|"
+            for d in zepharo google; do
+              echo "| $d | $(mk VERSION $d).$(mk PATCHLEVEL $d).$(mk SUBLEVEL $d) | $(git -C $d rev-parse --short=12 HEAD) | $(git -C $d log -1 --format=%cd --date=short) |"
+            done
+            echo
+            echo "### 🧩 Fitur di Kconfig"
+            echo "| Fitur | Zepharo | Google |"
+            echo "|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          has() { git -C "$1" grep -q -iE "^config +[A-Z0-9_]*$2" -- '*Kconfig*' 2>/dev/null && echo ada || echo tidak; }
+          for p in KPROFILES AUTO_KPROFILES TCP_CONG_BBR3 TCP_CONG_WESTWOOD LZ4KD SBALANCE CASS SCHEDHORIZON MQ_IOSCHED_SSG SCHED_WALT UCLAMP; do
+            echo "| $p | $(has zepharo $p) | $(has google $p) |" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: "Bandingkan defconfig"
+        run: |
+          Z="zepharo/arch/arm64/configs/$DEFCONFIG"
+          G="google/arch/arm64/configs/$DEFCONFIG"
+          [ -f "$Z" ] || { echo "❌ $Z tidak ada"; ls zepharo/arch/arm64/configs | head -50; exit 1; }
+          [ -f "$G" ] || { echo "❌ $G tidak ada"; exit 1; }
+          python3 - "$G" "$Z" <<'PY'
+          import re, sys
+          def load(p):
+              d = {}
+              for l in open(p, errors="ignore"):
+                  l = l.strip()
+                  m = re.match(r"^(CONFIG_\w+)=(.*)$", l)
+                  if m:
+                      d[m.group(1)] = m.group(2); continue
+                  m = re.match(r"^# (CONFIG_\w+) is not set$", l)
+                  if m:
+                      d[m.group(1)] = "n"
+              return d
+          g, z = load(sys.argv[1]), load(sys.argv[2])
+          only_z = sorted(k for k in z if k not in g)
+          only_g = sorted(k for k in g if k not in z)
+          diff = sorted(k for k in g if k in z and g[k] != z[k])
+          out = []
+          out.append("== HANYA DI ZEPHARO (%d) ==" % len(only_z))
+          out += ["%s=%s" % (k, z[k]) for k in only_z]
+          out.append("")
+          out.append("== NILAI BEDA (%d) [Google -> Zepharo] ==" % len(diff))
+          out += ["%s: %s -> %s" % (k, g[k], z[k]) for k in diff]
+          out.append("")
+          out.append("== HANYA DI GOOGLE (%d) ==" % len(only_g))
+          out += ["%s=%s" % (k, g[k]) for k in only_g]
+          open("selisih-config.txt", "w").write("\n".join(out) + "\n")
+          s = ["### ⚙️ Selisih %s" % sys.argv[2].split("/")[-1],
+               "- Hanya di Zepharo: **%d**" % len(only_z),
+               "- Nilai beda: **%d**" % len(diff),
+               "- Hanya di Google: **%d**" % len(only_g), "",
+               "**Nilai beda (60 pertama):**", "```"]
+          s += ["%s: %s -> %s" % (k, g[k], z[k]) for k in diff[:60]]
+          s += ["```", "", "**Hanya di Zepharo (60 pertama):**", "```"]
+          s += ["%s=%s" % (k, z[k]) for k in only_z[:60]]
+          s += ["```", "Daftar lengkap ada di artifact `selisih-config`."]
+          open("ringkas.md", "w").write("\n".join(s) + "\n")
+          PY
+          cat selisih-config.txt | head -300
+          cat ringkas.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: "Upload hasil"
+        uses: actions/upload-artifact@v4
+        with:
+          name: selisih-config
+          path: selisih-config.txt
+          retention-days: 7
