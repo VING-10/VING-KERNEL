@@ -14,7 +14,7 @@
 #   - Kprofiles (opsional, eksperimental)
 #   - NoMount (opsional, varian ksu, eksperimental di 7.x)
 #   - identitas kernel (build user/host, localversion bersih opsional)
-#   - banner ASCII + device check di installer
+#   - device check di installer
 #   - verifikasi Image hasil build + SHA256 zip
 #
 #  TIDAK dibawa (belum ada dukungan untuk kernel 7.x):
@@ -58,7 +58,7 @@ on:
         description: "Nama kernel (dipakai di nama zip dan installer)"
         required: true
         type: string
-        default: "HiiHuu"
+        default: "VING"
       ksuRepo:
         description: "Repo root (kosong = bawaan: ksunext rifsxd/KernelSU-Next | bakasu Baka-SU/BakaSU | finasu LyraVoid/FinaSU)"
         required: false
@@ -175,14 +175,6 @@ on:
         options:
           - "no"
           - "yes"
-      useBanner:
-        description: "Banner ASCII HiiHuu di installer"
-        required: false
-        type: choice
-        default: "yes"
-        options:
-          - "yes"
-          - "no"
       deviceCheck:
         description: "Installer hanya mau jalan di sapphire/sapphiren"
         required: false
@@ -232,7 +224,6 @@ jobs:
       IN_KPROFILES: ${{ github.event.inputs.useKprofiles }}
       IN_NOMOUNT: ${{ github.event.inputs.useNomount }}
       IN_CLEANLV: ${{ github.event.inputs.cleanLocalversion }}
-      IN_BANNER: ${{ github.event.inputs.useBanner }}
       IN_DEVCHECK: ${{ github.event.inputs.deviceCheck }}
       KBUILD_BUILD_USER: HiiHuu
       KBUILD_BUILD_HOST: GitHub-Ubuntu
@@ -245,7 +236,7 @@ jobs:
           NAME=$(printf '%s' "$RAW" | perl -CS -0777 -pe 's/[\s\x{200B}\x{FEFF}]+//g')
           NAME="${NAME#-}"
           [ "$NAME" = "$RAW" ] || echo "⚠️ kernelName dibersihkan: [$RAW] -> [$NAME]"
-          [ -n "$NAME" ] || { echo "❌ kernelName kosong. Contoh: HiiHuu"; exit 1; }
+          [ -n "$NAME" ] || { echo "❌ kernelName kosong. Contoh: VING"; exit 1; }
           case "$NAME" in
             *[[:cntrl:]]*|*/*|*\\*|*\"*|*\'*|*\`*|*\$*|*\&*|*\;*|*\|*|*\<*|*\>*|*\**|*\?*|*\(*|*\)*)
               echo "❌ kernelName '$NAME' mengandung karakter khusus."
@@ -702,51 +693,16 @@ jobs:
           printf '%s\n' CONFIG_KSU=y "# CONFIG_KSU_DEBUG is not set" CONFIG_OVERLAY_FS=y \
             CONFIG_KPROBES=y CONFIG_HAVE_KPROBES=y CONFIG_KPROBE_EVENTS=y CONFIG_KALLSYMS=y CONFIG_MODULES=y >> "$DEFCONFIG_PATH"
 
-          if [ "$ROOT_TYPE" != "ksunext" ]; then
-            MANUAL_SYM=$(grep -hE '^(config|menuconfig) KSU_[A-Z0-9_]*MANUAL_HOOK' drivers/kernelsu/Kconfig | awk '{print $2}' | head -n1 || true)
-            if [ "$HOOK_APPLIED" = "yes" ] && [ -n "$MANUAL_SYM" ]; then
-              echo "CONFIG_${MANUAL_SYM}=y" >> "$DEFCONFIG_PATH"
-              echo "✔ Hook manual aktif: CONFIG_${MANUAL_SYM}=y"
-            else
-              echo "ℹ️ Hook manual tidak dipakai (patch=${HOOK_APPLIED}, simbol=${MANUAL_SYM:-tidak ada}); mengandalkan default root + kprobes"
+          if [ "$ROOT_TYPE" = "bakasu" ]; then
+            echo "CONFIG_KSU_TRACEPOINT_HOOK=y" >> "$DEFCONFIG_PATH"
+            echo "✔ BakaSU: hook tracepoint (GKI 2.0, tanpa patch source)"
+          fi
+          if [ "$ROOT_TYPE" = "finasu" ]; then
+            F="$DIR/kernel/manager/dynamic_manager.c"
+            if [ -f "$F" ] && [ -f include/linux/hex.h ] && ! grep -q '<linux/hex.h>' "$F"; then
+              sed -i '0,/^#include/s//#include <linux\/hex.h>\n#include/' "$F"
+              echo "✔ FinaSU: tambah include linux/hex.h"
             fi
-            # Kernel >= 6.8 dilarang memakai LSM hook untuk setuid (BakaSU menghentikan build).
-            # Matikan AUTO_SETUID_HOOK lalu pasang hook ksu_handle_setresuid manual di kernel/sys.c.
-            if grep -qE '^(config|menuconfig) KSU_MANUAL_HOOK_AUTO_SETUID_HOOK' drivers/kernelsu/Kconfig; then
-              sed -i -E '/^(# )?CONFIG_KSU_MANUAL_HOOK_AUTO_SETUID_HOOK[= ]/d' "$DEFCONFIG_PATH"
-              echo "# CONFIG_KSU_MANUAL_HOOK_AUTO_SETUID_HOOK is not set" >> "$DEFCONFIG_PATH"
-              echo "✔ AUTO_SETUID_HOOK dimatikan (kernel >= 6.8)"
-              python3 - "kernel/sys.c" <<'PYEOF'
-          import re, sys
-          p = sys.argv[1]
-          s = open(p, encoding="utf-8", errors="surrogateescape").read()
-          if "ksu_handle_setresuid" in s:
-              print("ℹ️ Hook setresuid sudah ada di kernel/sys.c")
-              sys.exit(0)
-          m = re.search(r"^SYSCALL_DEFINE3\(setresuid,.*$", s, re.M)
-          if not m:
-              print("❌ SYSCALL_DEFINE3(setresuid) tidak ditemukan di kernel/sys.c"); sys.exit(1)
-          tail = s[m.end():]
-          m2 = re.search(r"^([ \t]*)ksuid\s*=\s*make_kuid\(ns,\s*suid\);[ \t]*\n", tail, re.M)
-          if not m2 or m2.start() > 3000:
-              print("❌ Titik sisip hook setresuid tidak ditemukan, pasang manual"); sys.exit(1)
-          ind = m2.group(1)
-          hook = (ind + "#ifdef CONFIG_KSU_MANUAL_HOOK\n"
-                  + ind + "(void)ksu_handle_setresuid(ruid, euid, suid);\n"
-                  + ind + "#endif\n")
-          pos = m.end() + m2.end()
-          s = s[:pos] + hook + s[pos:]
-          decl = ("#ifdef CONFIG_KSU_MANUAL_HOOK\n"
-                  "extern int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid);\n"
-                  "#endif\n\n")
-          s = s[:m.start()] + decl + s[m.start():]
-          open(p, "w", encoding="utf-8", errors="surrogateescape").write(s)
-          print("✅ Hook ksu_handle_setresuid dipasang di kernel/sys.c")
-          PYEOF
-            fi
-            for sym in $(grep -hE '^(config|menuconfig) KSU_[A-Z0-9_]*TRACEPOINT' drivers/kernelsu/Kconfig | awk '{print $2}' || true); do
-              echo "# CONFIG_${sym} is not set" >> "$DEFCONFIG_PATH"
-            done
           fi
           echo "ROOT_HOOK_PATCH=$HOOK_APPLIED" >> "$GITHUB_ENV"
 
@@ -1346,49 +1302,6 @@ jobs:
               fi
             fi
 
-            if [ "$IN_BANNER" = "yes" ]; then
-              cat > banner << 'EOT'
-          ======================================
-
-          ██░░██░░░░░░░░░░██░░██░░░░░░░░░░░░░░░░
-          ██░░██░░██░░██░░██░░██░░░░░░░░░░░░░░░░
-          ██████░░░░░░░░░░██████░░░░░░░░░░░░░░░░
-          ██░░██░░██░░██░░██░░██░░██░░██░░██░░██
-          ██░░██░░██░░██░░██░░██░░██░░██░░██░░██
-          ██░░██░░██░░██░░██░░██░░██████░░██████
-
-                     K  E  R  N  E  L
-          ======================================
-          EOT
-              if grep -q 'ui_printfile banner' META-INF/com/google/android/update-binary 2>/dev/null; then
-                echo "✔ Banner ASCII dipasang (file banner)"
-              else
-                # update-binary tidak memuat banner otomatis: cetak lewat ui_print di anykernel.sh
-                rm -f banner
-                {
-                  echo 'ui_print " "'
-                  cat <<'EOT2' | while IFS= read -r l; do printf 'ui_print "%s"\n' "$l"; done
-          ======================================
-          ██░░██░░░░░░░░░░██░░██░░░░░░░░░░░░░░░░
-          ██░░██░░██░░██░░██░░██░░░░░░░░░░░░░░░░
-          ██████░░░░░░░░░░██████░░░░░░░░░░░░░░░░
-          ██░░██░░██░░██░░██░░██░░██░░██░░██░░██
-          ██░░██░░██░░██░░██░░██░░██░░██░░██░░██
-          ██░░██░░██░░██░░██░░██░░██████░░██████
-                     K  E  R  N  E  L
-          ======================================
-          EOT2
-                } > banner.sh
-                if grep -q 'ak3-core.sh' anykernel.sh; then
-                  awk 'BEGIN{done=0} /ak3-core\.sh/ && !done {while ((getline line < "banner.sh") > 0) print line; done=1} {print}' anykernel.sh > ak.tmp
-                  cat ak.tmp > anykernel.sh && rm -f ak.tmp
-                  echo "✔ Banner ASCII dipasang (ui_print di anykernel.sh)"
-                else
-                  echo "::warning::Pola ak3-core.sh tidak ditemukan, banner dilewati"
-                fi
-                rm -f banner.sh
-              fi
-            fi
             sh -n anykernel.sh || { echo "❌ anykernel.sh rusak setelah diubah"; exit 1; }
           fi
 
