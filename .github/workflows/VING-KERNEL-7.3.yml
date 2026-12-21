@@ -1,5 +1,5 @@
 # =====================================================================
-# VING Kernel Builder 7.3 (FinaSU / BakaSU / KernelSU-Next)- Redmi Note 13 4G (sapphire/sapphiren)
+# VING KERNEL BUILDER 7.3 - Redmi Note 13 4G (sapphire/sapphiren)
 #
 #  Source : Angelpro09xd/FirstKernel-4-Sapphire (branch FirstKernel-7.3)
 #  VARIAN :
@@ -7,21 +7,22 @@
 #   ksu   = pakai root pilihan rootType (ksunext | bakasu | finasu)
 #   both  = noksu + ksu
 #
-#  Fitur yang dibawa dari HiiHuu Kernel Builder (5.15):
-#   - swap 15GB, validasi kernelName, ringkasan konfigurasi
+#  Fitur (urutan dan gaya sama dengan VING KERNEL BUILDER 5.15):
+#   - pilihan LTO thin | full, swap menyesuaikan, verifikasi LTO di .config
+#   - validasi kernelName, ringkasan konfigurasi
 #   - config tambahan (LZ4 zram, MGLRU, wakelocks, WQ, OverlayFS, dll)
-#   - pilihan root BakaSU / FinaSU (eksperimental di 7.3)
-#   - Kprofiles (opsional, eksperimental)
-#   - NoMount (opsional, varian ksu, eksperimental di 7.x)
+#   - pilihan root KernelSU-Next / BakaSU / FinaSU
+#   - BBRv3 (CachyOS 7.3/bbr3), TCP Westwood+
+#   - BBG, tick rate, optimasi compiler
+#   - Kprofiles dan NoMount (opsional, eksperimental)
 #   - identitas kernel (build user/host, localversion bersih opsional)
-#   - device check di installer
-#   - verifikasi Image hasil build + SHA256 zip
+#   - device check di installer, verifikasi Image + SHA256 zip
 #
 #  TIDAK dibawa (belum ada dukungan untuk kernel 7.x):
 #   - SUSFS  : patch resmi susfs4ksu baru sampai GKI android16-6.12
 #   - Governor reflex/vorpal: shim-nya khusus 5.10/5.15
 # =====================================================================
-name: " VING Kernel Builder 7.3 (FinaSU / BakaSU / KernelSU-Next)"
+name: "VING KERNEL BUILDER 7.3"
 
 on:
   workflow_dispatch:
@@ -125,6 +126,14 @@ on:
           - "O2"
           - "O3"
           - "Os"
+      ltoMode:
+        description: "Mode LTO: thin (bawaan, cepat, hemat RAM) | full (lebih lambat dan boros RAM, jalankan satu build dulu untuk uji)"
+        required: true
+        type: choice
+        default: "thin"
+        options:
+          - "thin"
+          - "full"
       bbrVersion:
         description: "TCP BBR: bbr3 (CachyOS 7.3/bbr3) | bbr | no"
         required: true
@@ -219,6 +228,7 @@ jobs:
       IN_BBG: ${{ github.event.inputs.useBbg }}
       IN_TICK: ${{ github.event.inputs.tickRate }}
       IN_OPT: ${{ github.event.inputs.optimizationLevel }}
+      IN_LTO: ${{ github.event.inputs.ltoMode }}
       IN_WESTWOOD: ${{ github.event.inputs.useWestwood }}
       IN_EXTRA: ${{ github.event.inputs.extraConfig }}
       IN_KPROFILES: ${{ github.event.inputs.useKprofiles }}
@@ -263,6 +273,7 @@ jobs:
             echo "| BBG | ${IN_BBG} |"
             echo "| BBR | ${IN_BBR} / Westwood: ${IN_WESTWOOD} |"
             echo "| Tick / Opt | ${IN_TICK} / ${IN_OPT} |"
+            echo "| LTO | **${IN_LTO:-thin}** |"
             echo "| Config tambahan | ${IN_EXTRA} |"
             echo "| Kprofiles | ${IN_KPROFILES} |"
             echo "| NoMount | ${IN_NOMOUNT} |"
@@ -275,22 +286,26 @@ jobs:
           sudo docker image prune --all --force >/dev/null 2>&1 || true
           df -h /
 
-      - name: "📐 Setup SWAP (cegah OOM saat ThinLTO)"
+      - name: "📐 Setup SWAP (cegah OOM saat LTO)"
         run: |
           set -uo pipefail
           FREE_GB=$(df --output=avail -BG / | tail -n1 | tr -dc '0-9')
-          SIZE=15
-          [ "${FREE_GB:-0}" -ge 45 ] || SIZE=8
+          # full LTO butuh RAM jauh lebih besar, jadi swap dibuat lebih besar
+          if [ "${IN_LTO:-thin}" = "full" ]; then SIZE=28; else SIZE=15; fi
+          MAX=$(( ${FREE_GB:-0} - 30 ))
+          [ "$SIZE" -le "$MAX" ] || SIZE=$MAX
+          [ "$SIZE" -ge 8 ] || SIZE=8
           sudo swapoff -a >/dev/null 2>&1 || true
+          sudo rm -f /swapfile
           if sudo fallocate -l "${SIZE}G" /swapfile && sudo chmod 600 /swapfile \
              && sudo mkswap /swapfile >/dev/null && sudo swapon /swapfile; then
             echo "vm.swappiness=80" | sudo tee -a /etc/sysctl.conf >/dev/null
             sudo sysctl -p >/dev/null 2>&1 || true
-            echo "✅ Swap ${SIZE}GB aktif"
+            echo "✅ Swap ${SIZE}GB aktif (LTO: ${IN_LTO:-thin})"
           else
             echo "⚠️ Swap gagal dibuat, lanjut tanpa swap"
           fi
-          free -h
+          nproc; free -h; df -h /
 
       - name: "📦 Install dependensi"
         run: |
@@ -784,6 +799,23 @@ jobs:
             esac
           fi
 
+      - name: "🔗 Mode LTO (${{ github.event.inputs.ltoMode }})"
+        run: |
+          set -euo pipefail
+          cd "$KDIR"
+          CFG="$DEFCONFIG_PATH"
+          if ! grep -qE '^config LTO_CLANG_(THIN|FULL)' arch/Kconfig 2>/dev/null; then
+            echo "::warning::Kconfig LTO_CLANG_THIN/FULL tidak ditemukan di arch/Kconfig, pilihan LTO hanya lewat env LTO"
+            exit 0
+          fi
+          sed -i -E '/^(# )?CONFIG_(LTO_NONE|LTO_CLANG_THIN|LTO_CLANG_FULL)[= ]/d' "$CFG"
+          if [ "$IN_LTO" = "full" ]; then
+            printf '%s\n' "# CONFIG_LTO_NONE is not set" "# CONFIG_LTO_CLANG_THIN is not set" "CONFIG_LTO_CLANG_FULL=y" >> "$CFG"
+          else
+            printf '%s\n' "# CONFIG_LTO_NONE is not set" "# CONFIG_LTO_CLANG_FULL is not set" "CONFIG_LTO_CLANG_THIN=y" >> "$CFG"
+          fi
+          echo "✔ LTO: $IN_LTO"
+
       - name: "🧰 Config tambahan (LZ4, MGLRU, wakelocks, WQ, OverlayFS, KALLSYMS_ALL)"
         if: ${{ github.event.inputs.extraConfig == 'yes' }}
         run: |
@@ -1093,6 +1125,8 @@ jobs:
           export CLANG_DIR
           export KBUILD_BUILD_USER KBUILD_BUILD_HOST
           export KCFLAGS="${KCFLAGS:-} -Wno-error=constant-conversion -Wno-constant-conversion"
+          export LTO="$IN_LTO"
+          echo "✔ LTO: $LTO"
           cd src
           touch ../build.marker
           VARIANT="noksu" bash ci/build.sh 2>&1 | tee ../build.log
@@ -1176,6 +1210,11 @@ jobs:
           elif [ "$IN_BBR" = "bbr" ]; then
             grep -q '^CONFIG_TCP_CONG_BBR=y' "$CFG" || { echo "❌ CONFIG_TCP_CONG_BBR tidak aktif"; exit 1; }
           fi
+
+          LTO_WANT=$(printf '%s' "$IN_LTO" | tr 'a-z' 'A-Z')
+          LTO_GOT=$(grep -oE '^CONFIG_LTO_CLANG_(FULL|THIN)=y' "$CFG" | sed 's/^CONFIG_LTO_CLANG_//; s/=y//' || true)
+          echo "ℹ️ LTO diminta: ${LTO_WANT} | di .config: ${LTO_GOT:-tidak ada}"
+          [ "$LTO_GOT" = "$LTO_WANT" ] || echo "::warning::LTO di .config (${LTO_GOT:-tidak ada}) berbeda dari pilihan ltoMode (${LTO_WANT})"
 
           if [ "$IN_BBG" = "yes" ]; then
             grep -q '^CONFIG_BBG=y' "$CFG" || { echo "❌ CONFIG_BBG tidak aktif"; exit 1; }
@@ -1326,7 +1365,7 @@ jobs:
             echo "License: GPLv2"
           } > CREDITS.txt
 
-          ZIP_NAME="${ZIP_BASE}-Kernel_7.3_${ROOT_LABEL}${TCP_TAG}_${SRC_COMMIT}_${BUILD_TIME}.zip"
+          ZIP_NAME="${ZIP_BASE}-Kernel_7.3_${ROOT_LABEL}${TCP_TAG}_${IN_LTO}_${SRC_COMMIT}_${BUILD_TIME}.zip"
           zip -r9 "../$ZIP_NAME" . -x '.git/*'
           cd ..
           echo "ZIP_PATH=$(pwd)/$ZIP_NAME" >> "$GITHUB_ENV"
@@ -1340,6 +1379,7 @@ jobs:
             echo "### 📦 Hasil (${VARIANT})"
             echo "- Source: Linux ${SRC_VERSION:-?} @ \`${SRC_COMMIT:-?}\`"
             echo "- Clang: ${CLANG_CREDIT_DETAIL:-?}"
+            echo "- LTO: ${IN_LTO:-thin}"
             [ "$VARIANT" = "ksu" ] && echo "- Root: ${ROOT_TYPE} @ ${KSU_REF_USED:-?} (${KSU_HASH:-?}), hook-up repo: ${ROOT_HOOK_PATCH:-no}"
             [ "$VARIANT" = "ksu" ] && [ "${NOMOUNT_ON:-no}" = "yes" ] && echo "- NoMount: ${NOMOUNT_VER:-?}"
             if [ -n "${ZIP_PATH:-}" ] && [ -f "$ZIP_PATH" ]; then
