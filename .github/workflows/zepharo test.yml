@@ -141,7 +141,7 @@ on:
           - "tersedia"
           - "default"
       useKprofiles:
-        description: "Tambah Kprofiles (kerangka profil, tanpa auto). Otomatis dimatikan untuk zepharo (source-nya sudah punya Kprofiles sendiri)"
+        description: "Tambah Kprofiles (kerangka profil, tanpa auto)"
         required: false
         type: choice
         default: "no"
@@ -230,7 +230,6 @@ jobs:
           fi
           echo "✔ Source : ${SRC_URL} @ ${SRC_BRANCH:-<default repo>} (pilihan: ${IN_SOURCE}, build: ${{ matrix.source }})"
           if [ "${{ matrix.source }}" = "zepharo" ]; then
-            [ "${{ github.event.inputs.useKprofiles }}" = "yes" ] && echo "⚠️ useKprofiles=yes diabaikan untuk Zepharo (Kprofiles bawaan source dipakai, tidak ditambah dari luar)"
             echo "ℹ️ Mode Zepharo: sublevel tidak dicek, BBRv3 dipasang hanya jika belum ada di source, Kprofiles tambahan dilewati (sudah ada di source), BBG dilewati jika sudah ada"
             echo "ℹ️ Saran build pertama: buildKSU=both (noksu tetap jalan walau varian ksu gagal)"
           fi
@@ -297,6 +296,23 @@ jobs:
           if [ "$V.$P" != "${KERNEL_VERSION}" ]; then
             echo "❌ Workflow ini khusus ${KERNEL_VERSION}, source ini ${V}.${P}"
             exit 1
+          fi
+
+      - name: "🩺 Fix eventpoll refcount (bug merge di source, hanya jika terdeteksi rusak)"
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        run: |
+          set -euo pipefail
+          F=fs/eventpoll.c
+          [ -f "$F" ] || { echo "ℹ️ $F tidak ada, dilewati"; exit 0; }
+          STRUCT=$(perl -0ne 'print $1 if /(struct eventpoll \{.*?\n\};)/s' "$F")
+          if grep -q 'ep->refcount' "$F" && ! printf '%s' "$STRUCT" | grep -Eq 'refcount_t[[:space:]]+refcount'; then
+            echo "⚠️ Source memakai ep->refcount tapi struct eventpoll tidak punya membernya (bug merge upstream, topnotchfreaks/kernel_msm-5.15 issue #27). Menambahkan member."
+            perl -0pi -e 's/(struct eventpoll \{.*?)(\n\};)/$1\n\n\t\/* usage count, orchestrates "struct eventpoll" disposal *\/\n\trefcount_t refcount;$2/s' "$F"
+            printf '%s' "$(perl -0ne 'print $1 if /(struct eventpoll \{.*?\n\};)/s' "$F")" | grep -Eq 'refcount_t[[:space:]]+refcount' \
+              || { echo "❌ Gagal menambahkan refcount ke struct eventpoll"; exit 1; }
+            echo "✔ refcount_t refcount ditambahkan ke struct eventpoll"
+          else
+            echo "✔ eventpoll sehat, tidak perlu perbaikan"
           fi
 
       - name: "🩹 Fixup CLO"
@@ -1472,6 +1488,15 @@ jobs:
               done
               run_build "${RETRY_ARGS[@]}"
             else
+              echo "::group::🔎 Ringkasan error build (baris error pertama, bukan baris terakhir)"
+              grep -n -m15 -E 'error:|fatal error|undefined reference|\*\*\* \[|Killed|No space left|ld.lld: error|Error [0-9]+$' "$RUNNER_TEMP/build.log" || echo "(tidak ada pola error di log, cek RAM/disk runner)"
+              echo "::endgroup::"
+              {
+                echo "### ❌ Build kernel gagal"
+                echo '```'
+                grep -m15 -E 'error:|fatal error|undefined reference|\*\*\* \[|Killed|No space left|ld.lld: error' "$RUNNER_TEMP/build.log" || echo "(tidak ada pola error di log)"
+                echo '```'
+              } >> "$GITHUB_STEP_SUMMARY"
               exit 1
             fi
           fi
@@ -1524,7 +1549,7 @@ jobs:
           elif [ "$OPT" = "O2" ]; then
             check_opt O2 O3
           fi
-          if [ "${{ github.event.inputs.useKprofiles }}" = "yes" ] && [ "${{ matrix.source }}" != "zepharo" ]; then
+          if [ "${{ github.event.inputs.useKprofiles }}" = "yes" ]; then
             [ -n "$CFG" ] && grep -q '^CONFIG_KPROFILES=y' "$CFG" || fail "CONFIG_KPROFILES tidak aktif di .config"
             strings out/dist/Image | grep -q 'kp_tune\.' || fail "kp_tune tidak ada di Image"
             echo "✔ Kprofiles aktif"
@@ -1655,7 +1680,7 @@ jobs:
       IN_KSU_REPO: ${{ github.event.inputs.ksuRepo }}
       IN_SOURCE: ${{ github.event.inputs.kernelSource }}
       IN_VARIANT: ${{ github.event.inputs.buildKSU }}
-      IN_KPROFILES: ${{ (github.event.inputs.kernelSource == 'zepharo' && 'no') || github.event.inputs.useKprofiles }}
+      IN_KPROFILES: ${{ github.event.inputs.useKprofiles }}
       IN_WESTWOOD: ${{ github.event.inputs.useWestwood }}
       IN_GOV: ${{ github.event.inputs.useGovernor }}
     steps:
