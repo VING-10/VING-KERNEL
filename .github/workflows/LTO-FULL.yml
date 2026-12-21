@@ -248,15 +248,22 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y repo rsync aria2 zstd gawk build-essential binutils libssl-dev libelf-dev libncurses-dev libtinfo6 libxml2 libzstd1 zlib1g libncurses6 bc flex bison jq python3
 
-      - name: "📐 Setup SWAP 15GB"
-        uses: pierotofy/set-swap-space@master
-        with:
-          swap-size-gb: 15
-
-      - name: "📐 Tune Swap"
+      - name: "📐 Bersihkan disk + SWAP besar"
         run: |
-          echo "vm.swappiness=80" | sudo tee -a /etc/sysctl.conf
-          sudo sysctl -p
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune -af >/dev/null 2>&1 || true
+          AVAIL=$(df --output=avail -BG / | tail -n1 | tr -dc '0-9')
+          SIZE=$((AVAIL - 35))
+          [ "$SIZE" -gt 32 ] && SIZE=32
+          [ "$SIZE" -lt 16 ] && SIZE=16
+          sudo swapoff -a
+          sudo rm -f /swapfile
+          sudo fallocate -l "${SIZE}G" /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+          sudo sysctl -w vm.swappiness=80
+          nproc; free -h; df -h /
 
       - name: "🌟 Clone kernel source"
         working-directory: ./${{ env.kernelDir }}
@@ -1454,11 +1461,14 @@ jobs:
           ld.lld --version || { echo "❌ ld.lld tidak bisa dijalankan sebelum build"; exit 1; }
           export LTO="${{ github.event.inputs.ltoMode || 'thin' }}"
           echo "✔ LTO: $LTO"
+          JOBS=$(nproc --all)
+          [ "$LTO" = "full" ] && [ "$JOBS" -gt 1 ] && JOBS=$((JOBS - 1))
+          echo "✔ Job paralel: $JOBS"
           export BUILD_CONFIG=${{ env.kernelDir }}/${{ env.kernelName }}/build.config.gki.aarch64
           [ "${{ github.event.inputs.rootType }}" = "finasu" ] && export SKIP_MRPROPER=1
           : > "$RUNNER_TEMP/build.log"
           run_build() {
-            build/build.sh -j$(nproc --all) $EXTRA_LD HOSTCC=/usr/bin/gcc HOSTCXX=/usr/bin/g++ HOSTLD=/usr/bin/ld HOSTAR=/usr/bin/ar HOSTCFLAGS= HOSTLDFLAGS= "$@" 2>&1 | tee -a "$RUNNER_TEMP/build.log"
+            build/build.sh -j"$JOBS" $EXTRA_LD HOSTCC=/usr/bin/gcc HOSTCXX=/usr/bin/g++ HOSTLD=/usr/bin/ld HOSTAR=/usr/bin/ar HOSTCFLAGS= HOSTLDFLAGS= "$@" 2>&1 | tee -a "$RUNNER_TEMP/build.log"
           }
           if ! run_build "${KSU_ARGS[@]}"; then
             if grep -q 'UAPI headers missing' "$RUNNER_TEMP/build.log"; then
