@@ -7,7 +7,7 @@ on:
         description: "Branch source Zepharo (topnotchfreaks/kernel_msm-5.15)"
         required: true
         type: string
-        default: "codelinaro"
+        default: "zepharo"
       googleBranch:
         description: "Branch Google GKI pembanding"
         required: true
