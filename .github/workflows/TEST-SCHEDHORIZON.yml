@@ -1946,4 +1946,4 @@ jobs:
             echo
             printf '%s' "$SRC_LINES"
             echo "Clang: ${CLANG_CREDIT_DETAIL:-$CLANG_CREDIT_LABEL}"
-            echo 
+          } >> An
