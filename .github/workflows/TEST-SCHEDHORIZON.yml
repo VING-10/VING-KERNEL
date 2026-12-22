@@ -115,15 +115,6 @@ on:
         options:
           - "yes"
           - "no"
-      useWestwood:
-        description: "TCP Westwood+: no | tersedia (bisa dipilih di HP) | default (menggantikan default BBRv3)"
-        required: false
-        type: choice
-        default: "tersedia"
-        options:
-          - "no"
-          - "tersedia"
-          - "default"
       ltoMode:
         description: "Mode LTO: thin (bawaan, cepat, hemat RAM) | full (lebih lambat dan boros RAM, jalankan satu build dulu untuk uji)"
         required: true
@@ -1011,7 +1002,7 @@ jobs:
           echo "BBR3_ON=yes" >> $GITHUB_ENV
 
       - name: "🌬️ Apply TCP Westwood"
-        if: ${{ github.event.inputs.useWestwood != 'no' }}
+        if: true
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         run: |
           set -euo pipefail
@@ -1028,7 +1019,7 @@ jobs:
               grep -q "^CONFIG_TCP_CONG_$k=" "$CONFIG_FILE" || echo "# CONFIG_TCP_CONG_$k is not set" >> "$CONFIG_FILE"
             done
           fi
-          if [ "${{ github.event.inputs.useWestwood }}" = "default" ]; then
+          if [ "tersedia" = "default" ]; then
             sed -i -E '/^(# )?CONFIG_DEFAULT_(BIC|CUBIC|HTCP|HYBLA|VEGAS|VENO|WESTWOOD|DCTCP|CDG|BBR|BBR3|RENO|TCP_CONG)[= ]/d' "$CONFIG_FILE"
             echo 'CONFIG_DEFAULT_WESTWOOD=y' >> "$CONFIG_FILE"
             echo 'CONFIG_DEFAULT_TCP_CONG="westwood"' >> "$CONFIG_FILE"
@@ -1336,7 +1327,7 @@ jobs:
           if [ "${{ github.event.inputs.useBbrv3 }}" = "yes" ]; then
             if [ -n "$CFG" ]; then
               grep -q '^CONFIG_TCP_CONG_BBR3=y' "$CFG" || fail "CONFIG_TCP_CONG_BBR3 tidak aktif di .config"
-              if [ "${{ github.event.inputs.useWestwood }}" != "default" ]; then
+              if [ "tersedia" != "default" ]; then
                 grep -q '^CONFIG_DEFAULT_TCP_CONG="bbr3"' "$CFG" || fail "Default TCP congestion control bukan bbr3"
               fi
             fi
@@ -1350,7 +1341,7 @@ jobs:
             done
             grep -q '^CONFIG_ZRAM=m' "$CFG" && echo "ℹ️ ZRAM=m: default LZ4 hanya efektif bila zram.ko dari build ini dipakai"
           fi
-          WW="${{ github.event.inputs.useWestwood }}"
+          WW="tersedia"
           if [ "$WW" != "no" ] && [ -n "$CFG" ]; then
             grep -q '^CONFIG_TCP_CONG_WESTWOOD=y' "$CFG" || fail "CONFIG_TCP_CONG_WESTWOOD tidak aktif di .config"
             if [ "$WW" = "default" ]; then
@@ -1453,7 +1444,7 @@ jobs:
       IN_NAME: ${{ github.event.inputs.kernelName }}
       IN_SOURCE: ${{ github.event.inputs.kernelSource }}
       IN_VARIANT: ${{ github.event.inputs.buildKSU }}
-      IN_WESTWOOD: ${{ github.event.inputs.useWestwood }}
+      IN_WESTWOOD: tersedia
     steps:
       - name: "📥 Download Image"
         uses: actions/download-artifact@v7
