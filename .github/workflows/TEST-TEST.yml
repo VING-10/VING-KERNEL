@@ -1309,9 +1309,7 @@ jobs:
           if [ "${{ github.event.inputs.useBbrv3 }}" = "yes" ]; then
             if [ -n "$CFG" ]; then
               grep -q '^CONFIG_TCP_CONG_BBR3=y' "$CFG" || fail "CONFIG_TCP_CONG_BBR3 tidak aktif di .config"
-              if [ "tersedia" != "default" ]; then
-                grep -q '^CONFIG_DEFAULT_TCP_CONG="bbr3"' "$CFG" || fail "Default TCP congestion control bukan bbr3"
-              fi
+              grep -q '^CONFIG_DEFAULT_TCP_CONG="bbr3"' "$CFG" || fail "Default TCP congestion control bukan bbr3"
             fi
             strings out/dist/Image | grep -qx 'bbr3' \
               && echo "[OK] BBRv3 terdeteksi di Image" \
@@ -1323,12 +1321,8 @@ jobs:
             done
             grep -q '^CONFIG_ZRAM=m' "$CFG" && echo "ℹ️ ZRAM=m: default LZ4 hanya efektif bila zram.ko dari build ini dipakai"
           fi
-          WW="tersedia"
-          if [ "$WW" != "no" ] && [ -n "$CFG" ]; then
+          if [ -n "$CFG" ]; then
             grep -q '^CONFIG_TCP_CONG_WESTWOOD=y' "$CFG" || fail "CONFIG_TCP_CONG_WESTWOOD tidak aktif di .config"
-            if [ "$WW" = "default" ]; then
-              grep -q '^CONFIG_DEFAULT_TCP_CONG="westwood"' "$CFG" || fail "Default TCP congestion control bukan westwood"
-            fi
             echo "[OK] TCP Westwood aktif"
           fi
           if [ "${{ matrix.variant }}" = "ksu" ]; then
@@ -1426,7 +1420,6 @@ jobs:
       IN_NAME: ${{ github.event.inputs.kernelName }}
       IN_SOURCE: ${{ github.event.inputs.kernelSource }}
       IN_VARIANT: ${{ github.event.inputs.buildKSU }}
-      IN_WESTWOOD: tersedia
     steps:
       - name: "📥 Download Image"
         uses: actions/download-artifact@v7
@@ -1577,7 +1570,7 @@ jobs:
           [ "$SUSFS" = "yes" ] && credit "simonpunk: SUSFS"
           [ "$NOMOUNT" = "yes" ] && credit "maxsteeel: NoMount"
           [ "$BBR3" = "yes" ] && credit "Google / WildKernels: BBRv3"
-          [ "$IN_WESTWOOD" != "no" ] && credit "Saverio Mascolo dkk: TCP Westwood+"
+          credit "Saverio Mascolo dkk: TCP Westwood+"
           [ -n "$CLANG_CREDIT_LABEL" ] && credit "$CLANG_CREDIT_LABEL: compiler"
           {
             echo
@@ -1616,7 +1609,8 @@ jobs:
               *)      SUFFIX="${SUFFIX}_KSUNext" ;;
             esac
           fi
-          echo "zip_name=${ZIP_BASE}-Kernel-5.15${SUFFIX}" >> "$GITHUB_OUTPUT"
+          BUILD_DATE=$(TZ=Asia/Jakarta date +%Y-%m-%d)
+          echo "zip_name=${ZIP_BASE}-Kernel-5.15${SUFFIX}_${BUILD_DATE}" >> "$GITHUB_OUTPUT"
         id: zip
 
       - name: "📤 Upload ZIP"
