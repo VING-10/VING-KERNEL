@@ -15,9 +15,10 @@
 #  VARIAN :
 #   noksu = tanpa root (uji dulu)
 #   ksu   = root pilihan rootType:
-#             bakasu  = BakaSU bawaan source + SUSFS (jalur resmi pipeline)
-#             ksunext = KernelSU-Next, tanpa SUSFS (eksperimental)
-#             finasu  = FinaSU, hook tracepoint, tanpa SUSFS (eksperimental)
+#             bakasu  = BakaSU, hook tracepoint (eksperimental)
+#             ksunext = KernelSU-Next (eksperimental)
+#             finasu  = FinaSU, hook tracepoint (eksperimental)
+#   SUSFS tidak dipakai di semua pilihan root (sama seperti 7.3)
 #   both  = noksu + ksu
 #
 #  Fitur VING: LTO, tick rate, optimasi compiler, BBG, BBRv3, Westwood+,
@@ -45,7 +46,7 @@ on:
         default: "noksu"
         options: ["noksu", "ksu", "both"]
       rootType:
-        description: "Root untuk varian ksu: ksunext | bakasu (+SUSFS, didukung source) | finasu (eksperimental)"
+        description: "Root untuk varian ksu: ksunext (teruji) | bakasu | finasu (eksperimental)"
         required: true
         type: choice
         default: "ksunext"
@@ -56,12 +57,12 @@ on:
         type: string
         default: "VING"
       ksuRepo:
-        description: "Repo root owner/nama (kosong = bawaan)"
+        description: "Repo root (kosong = bawaan: ksunext rifsxd/KernelSU-Next | bakasu Baka-SU/BakaSU | finasu LyraVoid/FinaSU)"
         required: false
         type: string
         default: ""
       ksuRef:
-        description: "Branch/tag/commit root (kosong = bakasu: bawaan source | ksunext: branch utama | finasu: rilis terbaru)"
+        description: "Branch/tag/commit root (kosong = bawaan: ksunext next | bakasu main | finasu rilis stabil terbaru)"
         required: false
         type: string
         default: ""
@@ -72,7 +73,7 @@ on:
         default: "aosp"
         options: ["aosp", "greenforce", "neutron", "zyc", "weebx", "slimllvm"]
       clangOption:
-        description: "Opsi Clang: main / kosong = AOSP terbaru | clang-rNNNN (mis. clang-r584948c) | https://... (URL arsip)"
+        description: "Opsi Clang, pisah spasi: nama-branch AOSP (main) | clang-rNNNN (revisi AOSP) | https://... (URL arsip). Kosong = revisi tertinggi otomatis"
         required: false
         type: string
         default: "main"
@@ -87,8 +88,8 @@ on:
         type: string
         default: "main-kernel-2026"
       useBbg:
-        description: "Baseband-guard (pelindung partisi baseband/boot)"
-        required: false
+        description: "Baseband-guard (BBG): LSM pelindung partisi baseband/boot"
+        required: true
         type: choice
         default: "yes"
         options: ["yes", "no"]
@@ -99,7 +100,7 @@ on:
         default: "300Hz"
         options: ["default", "100Hz", "250Hz", "300Hz", "1000Hz"]
       optimizationLevel:
-        description: "Level optimasi compiler"
+        description: "Compiler optimization level"
         required: false
         type: choice
         default: "O2"
@@ -148,7 +149,7 @@ on:
         options: ["yes", "no"]
       repackZip:
         description: "Ganti nama zip + CREDITS.txt (no = nama asli dari pipeline)"
-        required: false
+        required: true
         type: choice
         default: "yes"
         options: ["yes", "no"]
@@ -227,8 +228,7 @@ jobs:
           if [ "$IN_VARIANT" != "noksu" ]; then
             REF="${IN_KSU_REF:-}"
             case "$IN_ROOT" in
-              bakasu)
-                if [ -n "${IN_KSU_REPO}${REF}" ]; then KSU_REPO="${IN_KSU_REPO:-Baka-SU/BakaSU}"; REF="${REF:-main}"; fi ;;
+              bakasu) KSU_REPO="${IN_KSU_REPO:-Baka-SU/BakaSU}"; REF="${REF:-main}" ;;
               ksunext) KSU_REPO="${IN_KSU_REPO:-rifsxd/KernelSU-Next}"; REF="${REF:-HEAD}" ;;
               finasu)
                 KSU_REPO="${IN_KSU_REPO:-LyraVoid/FinaSU}"
@@ -582,7 +582,8 @@ jobs:
             Os) ARGS="$ARGS --disable CC_OPTIMIZE_FOR_PERFORMANCE --enable CC_OPTIMIZE_FOR_SIZE" ;;
           esac
           if [ "$VARIANT" = "ksu" ]; then
-            [ "$ROOT_TYPE" = "bakasu" ] || ARGS="$ARGS --disable KSU_SUSFS"
+            ARGS="$ARGS --disable KSU_SUSFS"
+            [ "$ROOT_TYPE" != "bakasu" ] || ARGS="$ARGS --enable KSU_TRACEPOINT_HOOK"
             [ "$ROOT_TYPE" != "finasu" ] || ARGS="$ARGS --enable KSU_HOOK_TRACEPOINT"
             [ -z "$NOMOUNT_TAG" ] || ARGS="$ARGS --enable KEYS --enable NOMOUNT"
           fi
@@ -649,9 +650,8 @@ jobs:
           [ "$VARIANT" != "ksu" ] || [ -z "$NOMOUNT_TAG" ] || grep -q '^CONFIG_NOMOUNT=y' "$CFG" || bad "CONFIG_NOMOUNT tidak aktif"
           if [ "$VARIANT" = "ksu" ]; then
             grep -q '^CONFIG_KSU=y' "$CFG" && echo "✔ KSU aktif" || bad "CONFIG_KSU tidak aktif"
-            if [ "$ROOT_TYPE" = "bakasu" ]; then
-              grep -q '^CONFIG_KSU_SUSFS=y' "$CFG" && echo "✔ SUSFS aktif" || echo "::warning::CONFIG_KSU_SUSFS tidak aktif"
-            fi
+            ! grep -q '^CONFIG_KSU_SUSFS=y' "$CFG" || bad "SUSFS masih aktif"
+            [ "$ROOT_TYPE" != "bakasu" ] || grep -q '^CONFIG_KSU_TRACEPOINT_HOOK=y' "$CFG" || bad "Hook tracepoint BakaSU tidak aktif"
           else
             grep -q '^CONFIG_KSU=y' "$CFG" && bad "Varian noksu ternyata memuat CONFIG_KSU=y"
           fi
@@ -853,7 +853,7 @@ jobs:
         run: |
           set -euo pipefail
           CI=ws/kernel_platform/ci
-          case "$ROOT_TYPE" in bakasu) L="BakaSU-SUSFS" ;; ksunext) L="KernelSU-Next" ;; *) L="FinaSU" ;; esac
+          case "$ROOT_TYPE" in bakasu) L="BakaSU" ;; ksunext) L="KernelSU-Next" ;; *) L="FinaSU" ;; esac
           echo "ROOT_LABEL=$L" >> "$GITHUB_ENV"
           sed -i 's|^case "\$VARIANT" in sukisu) VL=.*|case "$VARIANT" in bakasu) VL="$ROOT_LABEL" ;; *) VL="NoKSU" ;; esac|' "$CI/scripts/build_sapphire_ci.sh"
           grep -q 'VL="$ROOT_LABEL"' "$CI/scripts/build_sapphire_ci.sh" || echo "::warning::Label zip bawaan tidak bisa diganti"
