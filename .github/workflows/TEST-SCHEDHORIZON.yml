@@ -1001,33 +1001,6 @@ jobs:
           echo "[OK] BBRv3 terpasang, default congestion control: bbr3"
           echo "BBR3_ON=yes" >> $GITHUB_ENV
 
-      - name: "🌬️ Apply TCP Westwood"
-        if: true
-        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
-        run: |
-          set -euo pipefail
-          CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
-          set_y() {
-            sed -i -E "/^(# )?$1[= ]/d" "$CONFIG_FILE"
-            echo "$1=y" >> "$CONFIG_FILE"
-          }
-          set_y CONFIG_TCP_CONG_ADVANCED
-          set_y CONFIG_TCP_CONG_CUBIC
-          set_y CONFIG_TCP_CONG_WESTWOOD
-          if [ "${{ github.event.inputs.useBbrv3 }}" != "yes" ]; then
-            for k in BIC HTCP; do
-              grep -q "^CONFIG_TCP_CONG_$k=" "$CONFIG_FILE" || echo "# CONFIG_TCP_CONG_$k is not set" >> "$CONFIG_FILE"
-            done
-          fi
-          if [ "tersedia" = "default" ]; then
-            sed -i -E '/^(# )?CONFIG_DEFAULT_(BIC|CUBIC|HTCP|HYBLA|VEGAS|VENO|WESTWOOD|DCTCP|CDG|BBR|BBR3|RENO|TCP_CONG)[= ]/d' "$CONFIG_FILE"
-            echo 'CONFIG_DEFAULT_WESTWOOD=y' >> "$CONFIG_FILE"
-            echo 'CONFIG_DEFAULT_TCP_CONG="westwood"' >> "$CONFIG_FILE"
-            echo "[OK] TCP Westwood jadi default"
-          else
-            echo "[OK] TCP Westwood tersedia (default tidak diubah)"
-          fi
-
       - name: "🧰 Config tambahan (LZ4, MGLRU, wakelocks, WQ, OverlayFS, KALLSYMS_ALL)"
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         run: |
@@ -1048,6 +1021,15 @@ jobs:
           set_y CONFIG_OVERLAY_FS
           set_y CONFIG_KALLSYMS
           set_y CONFIG_KALLSYMS_ALL
+          # TCP Westwood+ selalu tertanam (bisa dipilih di HP, default tidak diubah)
+          set_y CONFIG_TCP_CONG_ADVANCED
+          set_y CONFIG_TCP_CONG_CUBIC
+          set_y CONFIG_TCP_CONG_WESTWOOD
+          if [ "${{ github.event.inputs.useBbrv3 }}" != "yes" ]; then
+            for k in BIC HTCP; do
+              grep -q "^CONFIG_TCP_CONG_$k=" "$CONFIG_FILE" || echo "# CONFIG_TCP_CONG_$k is not set" >> "$CONFIG_FILE"
+            done
+          fi
           echo "[OK] Config tambahan ditulis ke defconfig"
 
       - name: "⚙️ Configure kernel"
