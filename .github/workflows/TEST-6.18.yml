@@ -45,10 +45,10 @@ on:
         default: "noksu"
         options: ["noksu", "ksu", "both"]
       rootType:
-        description: "Root untuk varian ksu: bakasu (+SUSFS) | ksunext | finasu (eksperimental, tanpa SUSFS)"
+        description: "Root untuk varian ksu: ksunext | bakasu (+SUSFS, didukung source) | finasu (eksperimental)"
         required: true
         type: choice
-        default: "bakasu"
+        default: "ksunext"
         options: ["ksunext", "bakasu", "finasu"]
       kernelName:
         description: "Nama kernel (akhiran uname -r dan nama zip), hanya A-Z a-z 0-9 . _ -"
