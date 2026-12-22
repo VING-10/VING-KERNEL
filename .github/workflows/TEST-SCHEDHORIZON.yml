@@ -1221,6 +1221,9 @@ jobs:
           }
           case "$GOV" in *reflex*)
             fetch reflex/cpufreq_reflex.c dda6df62601e6e695bb476437cd2bfb7109b8e7fc7bd86e851934367157c8a8c
+            # Fix uclamp Reflex: pakai FREQUENCY_UTIL seperti schedutil
+            sed -i 's/= sched_cpu_util(rfx_c->cpu, max_cap);/= effective_cpu_util(rfx_c->cpu, cpu_util_cfs(rq), max_cap, FREQUENCY_UTIL, NULL);/' kernel/sched/cpufreq_reflex.c
+            grep -q 'max_cap, FREQUENCY_UTIL, NULL' kernel/sched/cpufreq_reflex.c || { echo "❌ Fix uclamp Reflex gagal"; exit 1; }
             add_gov reflex
           ;; esac
           case "$GOV" in *vorpal*)
@@ -1950,13 +1953,4 @@ jobs:
             [ "$BBR3" = "yes" ] && echo "BBRv3: https://github.com/google/bbr (backport: https://github.com/WildKernels/kernel_patches)"
             [ "$IN_KPROFILES" = "yes" ] && echo "Kprofiles: https://github.com/beakthoven/Kprofiles"
             echo "Mentor / code cleanup: https://github.com/Codename-riho"
-            echo "Localversion patches: https://github.com/topnotchfreaks/kernel_patches"
-            echo "License: GPLv2"
-          } >> AnyKernel3/CREDITS.txt
-          case "$IN_SOURCE" in
-            google) SRC_TAG="GKI" ;;
-            clo) SRC_TAG="CLO" ;;
-            both) SRC_TAG="GKI+CLO" ;;
-            saroj) SRC_TAG="SAROJ" ;;
-            angel) SRC_TAG="ANGEL" ;;
           
