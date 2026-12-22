@@ -1586,7 +1586,29 @@ jobs:
           } >> AnyKernel3/CREDITS.txt
           sh -n AnyKernel3/anykernel.sh
           rm -rf AnyKernel3/.git AnyKernel3/README.md
-          echo "zip_name=${ZIP_BASE}-5.15-${BUILD_TIME}" >> "$GITHUB_OUTPUT"
+          case "$IN_SOURCE" in
+            google) SRC_TAG="GKI" ;;
+            clo) SRC_TAG="CLO" ;;
+            both) SRC_TAG="GKI+CLO" ;;
+            saroj) SRC_TAG="SAROJ" ;;
+            angel) SRC_TAG="ANGEL" ;;
+            custom) SRC_TAG="CUSTOM" ;;
+            *) SRC_TAG="" ;;
+          esac
+          SUFFIX="${SRC_TAG:+_${SRC_TAG}}"
+          case "$IN_VARIANT" in
+            noksu) SUFFIX="${SUFFIX}_NoKSU" ;;
+            both) SUFFIX="${SUFFIX}_KSU+NoKSU" ;;
+            *) SUFFIX="${SUFFIX}_KSU" ;;
+          esac
+          if [ -n "$KSU_HASH" ]; then
+            case "${ROOT_TYPE:-finasu}" in
+              finasu) SUFFIX="${SUFFIX}_FinaSU" ;;
+              bakasu) SUFFIX="${SUFFIX}_BakaSU" ;;
+              *)      SUFFIX="${SUFFIX}_KSUNext" ;;
+            esac
+          fi
+          echo "zip_name=${ZIP_BASE}-Kernel-5.15${SUFFIX}" >> "$GITHUB_OUTPUT"
         id: zip
 
       - name: "📤 Upload ZIP"
@@ -1595,3 +1617,4 @@ jobs:
           name: ${{ steps.zip.outputs.zip_name }}
           path: AnyKernel3
           if-no-files-found: error
+          retention-days: 7
