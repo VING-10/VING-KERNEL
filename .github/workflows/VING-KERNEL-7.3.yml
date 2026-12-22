@@ -14,7 +14,7 @@
 #   - pilihan root KernelSU-Next / BakaSU / FinaSU
 #   - BBRv3 (CachyOS 7.3/bbr3), TCP Westwood+
 #   - BBG, tick rate, optimasi compiler
-#   - Kprofiles dan NoMount (opsional, eksperimental)
+#   - NoMount (opsional, eksperimental)
 #   - identitas kernel (build user/host, localversion bersih opsional)
 #   - device check di installer, verifikasi Image + SHA256 zip
 #
@@ -71,7 +71,7 @@ on:
         type: string
         default: ""
       clangProvider:
-        description: "Sumber Clang (README repo memakai AOSP clang-r584948c)"
+        description: "Sumber Clang (bawaan: AOSP terbaru; README repo memakai clang-r584948c)"
         required: true
         type: choice
         default: "aosp"
@@ -86,7 +86,7 @@ on:
         description: "Opsi Clang, pisah spasi: nama-branch AOSP (main) | clang-rNNNN (revisi AOSP) | https://... (URL arsip). Kosong = revisi tertinggi otomatis"
         required: false
         type: string
-        default: "main clang-r584948c"
+        default: "main"
       buildToolsRepo:
         description: "Repo kernel-build-tools (berisi linux_musl-x86/bin)"
         required: false
@@ -160,14 +160,6 @@ on:
         options:
           - "yes"
           - "no"
-      useKprofiles:
-        description: "Kprofiles (kerangka profil, tanpa auto) - EKSPERIMENTAL di 7.3"
-        required: false
-        type: choice
-        default: "no"
-        options:
-          - "no"
-          - "yes"
       useNomount:
         description: "NoMount (metamodule path redirection) di varian ksu - EKSPERIMENTAL di 7.3, versi modul harus sama dengan driver kernel"
         required: false
@@ -231,7 +223,6 @@ jobs:
       IN_LTO: ${{ github.event.inputs.ltoMode }}
       IN_WESTWOOD: ${{ github.event.inputs.useWestwood }}
       IN_EXTRA: ${{ github.event.inputs.extraConfig }}
-      IN_KPROFILES: ${{ github.event.inputs.useKprofiles }}
       IN_NOMOUNT: ${{ github.event.inputs.useNomount }}
       IN_CLEANLV: ${{ github.event.inputs.cleanLocalversion }}
       IN_DEVCHECK: ${{ github.event.inputs.deviceCheck }}
@@ -275,7 +266,6 @@ jobs:
             echo "| Tick / Opt | ${IN_TICK} / ${IN_OPT} |"
             echo "| LTO | **${IN_LTO:-thin}** |"
             echo "| Config tambahan | ${IN_EXTRA} |"
-            echo "| Kprofiles | ${IN_KPROFILES} |"
             echo "| NoMount | ${IN_NOMOUNT} |"
             echo "| Localversion bersih | ${IN_CLEANLV} |"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -841,136 +831,6 @@ jobs:
           set_y CONFIG_TMPFS_POSIX_ACL
           echo "✔ Config tambahan ditulis ke defconfig"
 
-      - name: "🎚️ Add Kprofiles (eksperimental)"
-        if: ${{ github.event.inputs.useKprofiles == 'yes' }}
-        run: |
-          set -euo pipefail
-          cd "$KDIR"
-          D=drivers/misc/kprofiles
-          [ ! -e "$D" ] || { echo "❌ Kprofiles sudah ada di source, pakai useKprofiles=no"; exit 1; }
-          test -f drivers/misc/Kconfig && test -f drivers/misc/Makefile || { echo "❌ drivers/misc/Kconfig atau Makefile tidak ada"; exit 1; }
-          git clone --depth=1 https://github.com/beakthoven/Kprofiles "$D"
-          echo "Kprofiles commit: $(git -C "$D" rev-parse --short HEAD)"
-          rm -rf "$D/.git"
-          cat > "$D/kp_tune.c" << 'EOF'
-          // SPDX-License-Identifier: GPL-2.0
-          #include <linux/cpufreq.h>
-          #include <linux/init.h>
-          #include <linux/list.h>
-          #include <linux/module.h>
-          #include <linux/mutex.h>
-          #include <linux/pm_qos.h>
-          #include <linux/slab.h>
-          #include <linux/workqueue.h>
-
-          extern int kp_active_mode(void);
-          extern void kp_set_mode(unsigned int level);
-
-          static unsigned int battery_max_pct = 70;
-          module_param(battery_max_pct, uint, 0644);
-          static unsigned int perf_min_pct = 50;
-          module_param(perf_min_pct, uint, 0644);
-
-          struct kpt_req {
-              struct list_head node;
-              struct cpufreq_policy *policy;
-              struct freq_qos_request min, max;
-          };
-
-          static LIST_HEAD(kpt_list);
-          static DEFINE_MUTEX(kpt_lock);
-          static struct delayed_work kpt_work;
-
-          static void kpt_apply(struct kpt_req *r, int mode)
-          {
-              unsigned int top = r->policy->cpuinfo.max_freq / 100;
-              s32 min = FREQ_QOS_MIN_DEFAULT_VALUE;
-              s32 max = FREQ_QOS_MAX_DEFAULT_VALUE;
-
-              if (mode == 1)
-                  max = top * clamp(battery_max_pct, 40U, 100U);
-              else if (mode == 3)
-                  min = top * min(perf_min_pct, 80U);
-
-              freq_qos_update_request(&r->max, max);
-              freq_qos_update_request(&r->min, min);
-          }
-
-          static void kpt_poll(struct work_struct *work)
-          {
-              struct kpt_req *r;
-              int mode = kp_active_mode();
-
-              mutex_lock(&kpt_lock);
-              list_for_each_entry(r, &kpt_list, node)
-                  kpt_apply(r, mode);
-              mutex_unlock(&kpt_lock);
-              queue_delayed_work(system_power_efficient_wq, &kpt_work, 2 * HZ);
-          }
-
-          static int kpt_policy(struct notifier_block *nb, unsigned long event, void *data)
-          {
-              struct cpufreq_policy *policy = data;
-              struct kpt_req *r, *tmp;
-
-              mutex_lock(&kpt_lock);
-              if (event == CPUFREQ_CREATE_POLICY) {
-                  r = kzalloc(sizeof(*r), GFP_KERNEL);
-                  if (!r)
-                      goto out;
-                  r->policy = policy;
-                  if (freq_qos_add_request(&policy->constraints, &r->min, FREQ_QOS_MIN,
-                                           FREQ_QOS_MIN_DEFAULT_VALUE) < 0) {
-                      kfree(r);
-                      goto out;
-                  }
-                  if (freq_qos_add_request(&policy->constraints, &r->max, FREQ_QOS_MAX,
-                                           FREQ_QOS_MAX_DEFAULT_VALUE) < 0) {
-                      freq_qos_remove_request(&r->min);
-                      kfree(r);
-                      goto out;
-                  }
-                  list_add(&r->node, &kpt_list);
-              } else if (event == CPUFREQ_REMOVE_POLICY) {
-                  list_for_each_entry_safe(r, tmp, &kpt_list, node) {
-                      if (r->policy != policy)
-                          continue;
-                      freq_qos_remove_request(&r->min);
-                      freq_qos_remove_request(&r->max);
-                      list_del(&r->node);
-                      kfree(r);
-                  }
-              }
-          out:
-              mutex_unlock(&kpt_lock);
-              return NOTIFY_OK;
-          }
-
-          static struct notifier_block kpt_nb = { .notifier_call = kpt_policy };
-
-          static int __init kpt_init(void)
-          {
-              int ret = cpufreq_register_notifier(&kpt_nb, CPUFREQ_POLICY_NOTIFIER);
-
-              if (ret)
-                  return ret;
-              kp_set_mode(0);
-              INIT_DEFERRABLE_WORK(&kpt_work, kpt_poll);
-              queue_delayed_work(system_power_efficient_wq, &kpt_work, 2 * HZ);
-              return 0;
-          }
-          late_initcall(kpt_init);
-          EOF
-          echo 'obj-$(CONFIG_KPROFILES) += kp_tune.o' >> "$D/Makefile"
-          sed -i '$ s|^endmenu|source "drivers/misc/kprofiles/Kconfig"\nendmenu|' drivers/misc/Kconfig
-          grep -q 'kprofiles/Kconfig' drivers/misc/Kconfig || { echo "❌ Kconfig gagal diubah"; exit 1; }
-          echo 'obj-$(CONFIG_KPROFILES) += kprofiles/' >> drivers/misc/Makefile
-          echo "CONFIG_KPROFILES=y" >> "$DEFCONFIG_PATH"
-          NONE=$(grep -E '^[[:space:]]*config [A-Z0-9_]*NONE$' "$D/Kconfig" | awk '{print $2}' | head -n1 || true)
-          [ -n "$NONE" ] || { echo "❌ Opsi tanpa-auto tidak ditemukan:"; cat "$D/Kconfig"; exit 1; }
-          echo "CONFIG_${NONE}=y" >> "$DEFCONFIG_PATH"
-          echo "✔ Kprofiles ditambahkan (CONFIG_${NONE}=y)"
-
       - name: "🚀 Apply BBRv3 (CachyOS 7.3/bbr3)"
         if: ${{ github.event.inputs.bbrVersion == 'bbr3' }}
         run: |
@@ -1224,9 +1084,6 @@ jobs:
             grep -q "^CONFIG_HZ=${IN_TICK%Hz}$" "$CFG" || { echo "❌ CONFIG_HZ tidak sesuai"; exit 1; }
           fi
 
-          if [ "$IN_KPROFILES" = "yes" ]; then
-            grep -q '^CONFIG_KPROFILES=y' "$CFG" || { echo "❌ CONFIG_KPROFILES tidak aktif"; exit 1; }
-          fi
 
           if [ "$IN_EXTRA" = "yes" ]; then
             for sym in LRU_GEN LRU_GEN_ENABLED ZRAM_DEF_COMP_LZ4 PM_WAKELOCKS WQ_POWER_EFFICIENT_DEFAULT OVERLAY_FS KALLSYMS_ALL; do
@@ -1358,7 +1215,6 @@ jobs:
             if [ "$IN_BBR" = "bbr3" ]; then echo "- Google / CachyOS: TCP BBRv3"; fi
             if [ "$IN_WESTWOOD" != "no" ]; then echo "- Saverio Mascolo dkk: TCP Westwood+"; fi
             if [ "$IN_BBG" = "yes" ]; then echo "- vc-teahouse: Baseband-guard"; fi
-            if [ "$IN_KPROFILES" = "yes" ]; then echo "- Dakkshesh (beakthoven): Kprofiles"; fi
             if [ "$VARIANT" = "ksu" ] && [ "$IN_NOMOUNT" = "yes" ]; then echo "- maxsteeel: NoMount"; fi
             if [ -n "${CLANG_CREDIT_LABEL:-}" ]; then echo "- $CLANG_CREDIT_LABEL: compiler"; fi
             echo "- HiiHuu: workflow builder"
