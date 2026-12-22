@@ -1583,6 +1583,14 @@ jobs:
             echo
             printf '%s' "$SRC_LINES"
             echo "Clang: ${CLANG_CREDIT_DETAIL:-$CLANG_CREDIT_LABEL}"
+            echo "Packaging: https://github.com/osm0sis/AnyKernel3"
+            echo "Baseband-guard: https://github.com/vc-teahouse/Baseband-guard"
+            [ "$SUSFS" = "yes" ] && echo "SUSFS: https://gitlab.com/simonpunk/susfs4ksu"
+            [ "$NOMOUNT" = "yes" ] && echo "NoMount: https://github.com/maxsteeel/nomount"
+            [ "$BBR3" = "yes" ] && echo "BBRv3: https://github.com/google/bbr (backport: https://github.com/WildKernels/kernel_patches)"
+            echo "Mentor / code cleanup: https://github.com/Codename-riho"
+            echo "Localversion patches: https://github.com/topnotchfreaks/kernel_patches"
+            echo "License: GPLv2"
           } >> AnyKernel3/CREDITS.txt
           sh -n AnyKernel3/anykernel.sh
           rm -rf AnyKernel3/.git AnyKernel3/README.md
