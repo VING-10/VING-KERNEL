@@ -7,9 +7,10 @@
 #  Cara kerja (mengikuti workflow resmi branch -CI, dua tahap):
 #   1. gki     : konfigurasi + build Image dan modul in-tree
 #   2. modules : build modul vendor, vendor_dlkm, stage1, zip AnyKernel3
-#  Script build milik Angel (kernel_platform/ci/scripts) TIDAK diubah,
-#  kecuali identitas build (user/host). Opsi VING masuk lewat
-#  EXTRA_CONFIG_ARGS yang memang disediakan script tersebut.
+#  Script build milik Angel (kernel_platform/ci/scripts) tidak diubah,
+#  kecuali identitas build (user/host) dan perbaikan variabel KV di tahap
+#  modules. Opsi VING masuk lewat EXTRA_CONFIG_ARGS yang memang disediakan
+#  script tersebut.
 #
 #  VARIAN :
 #   noksu  = tanpa root (uji dulu)
@@ -409,6 +410,16 @@ jobs:
         with:
           name: out-gki-${{ matrix.variant }}
 
+      - name: "🩹 Fix KV unbound variable (bug build_all_ci.sh di STAGE=modules)"
+        run: |
+          set -euo pipefail
+          S=ws/kernel_platform/ci/scripts/build_all_ci.sh
+          LN=$(grep -n -m1 '^if \[ "\$STAGE" = "all" \]' "$S" | cut -d: -f1)
+          grep -m1 '^KV=' "$S" > "$RUNNER_TEMP/kv.sh"
+          sed -i "$((LN-1))r $RUNNER_TEMP/kv.sh" "$S"
+          bash -n "$S"
+          grep -n '^KV=' "$S"
+
       - name: "🔨 Build modul vendor + zip AnyKernel3"
         env:
           STAGE: modules
@@ -433,8 +444,9 @@ jobs:
           [ -n "$Z" ] || { echo "❌ Zip hasil build tidak ditemukan"; ls -la "$OUT" || true; exit 1; }
 
           # isi zip harus lengkap sebelum diganti nama
+          LIST=$(unzip -Z1 "$Z")
           for need in Image stage1_modules.tar.gz vendor_dlkm.img anykernel.sh; do
-            unzip -Z1 "$Z" | grep -qx "$need" || { echo "❌ $need tidak ada di zip"; exit 1; }
+            grep -qx "$need" <<< "$LIST" || { echo "❌ $need tidak ada di zip"; exit 1; }
           done
 
           if [ "$VARIANT" = "sukisu" ]; then ROOT="SukiSU-Ultra"; else ROOT="NoKSU"; fi
