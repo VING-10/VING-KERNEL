@@ -1946,4 +1946,15 @@ jobs:
             echo
             printf '%s' "$SRC_LINES"
             echo "Clang: ${CLANG_CREDIT_DETAIL:-$CLANG_CREDIT_LABEL}"
-          } >> An
+          } >> AnyKernel3/CREDITS.txt
+          sh -n AnyKernel3/anykernel.sh
+          rm -rf AnyKernel3/.git AnyKernel3/README.md
+          echo "zip_name=${ZIP_BASE}-5.15-${BUILD_TIME}" >> "$GITHUB_OUTPUT"
+        id: zip
+
+      - name: "📤 Upload ZIP"
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ steps.zip.outputs.zip_name }}
+          path: AnyKernel3
+          if-no-files-found: error
