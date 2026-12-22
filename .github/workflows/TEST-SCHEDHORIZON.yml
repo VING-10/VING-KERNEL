@@ -1,7 +1,6 @@
 name: "VING KERNEL BUILDER 5.15"
 
 env:
-  GOV_LIST: "${{ format('{0} {1} {2}', github.event.inputs.govReflex == 'true' && 'reflex' || '', github.event.inputs.govVorpal == 'true' && 'vorpal' || '', github.event.inputs.govSchedhorizon == 'true' && 'schedhorizon' || '') }}"
   OUT_DIR: "out"
   KERNEL_VERSION: "5.15"
   ROOT_TYPE: ${{ github.event.inputs.rootType }}
@@ -125,29 +124,6 @@ on:
           - "no"
           - "tersedia"
           - "default"
-      useKprofiles:
-        description: "Tambah Kprofiles (kerangka profil, tanpa auto)"
-        required: false
-        type: choice
-        default: "no"
-        options:
-          - "no"
-          - "yes"
-      govReflex:
-        description: "Governor reflex"
-        required: false
-        type: boolean
-        default: false
-      govVorpal:
-        description: "Governor vorpal"
-        required: false
-        type: boolean
-        default: false
-      govSchedhorizon:
-        description: "Governor schedhorizon (sudah dituning)"
-        required: false
-        type: boolean
-        default: false
       ltoMode:
         description: "Mode LTO: thin (bawaan, cepat, hemat RAM) | full (lebih lambat dan boros RAM, jalankan satu build dulu untuk uji)"
         required: true
@@ -1061,301 +1037,6 @@ jobs:
             echo "[OK] TCP Westwood tersedia (default tidak diubah)"
           fi
 
-      - name: "🎚️ Add Kprofiles"
-        if: ${{ github.event.inputs.useKprofiles == 'yes' }}
-        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
-        run: |
-          set -euo pipefail
-          D=drivers/misc/kprofiles
-          HIT=$(grep -rniE "kprofiles|kp_active_mode|cpu_input_boost|devfreq_boost" drivers kernel include || true)
-          {
-            echo "### Cek source untuk Kprofiles"
-            echo '```'
-            if [ -n "$HIT" ]; then printf '%s\n' "$HIT" | sed -n '1,40p'; else echo "TIDAK ADA"; fi
-            echo '```'
-          } | tee -a "$GITHUB_STEP_SUMMARY"
-          [ ! -e "$D" ] || { echo "[ERROR] Kprofiles sudah ada di source, pakai useKprofiles=no"; exit 1; }
-          git clone --depth=1 https://github.com/beakthoven/Kprofiles "$D"
-          echo "Kprofiles commit: $(git -C "$D" rev-parse --short HEAD)"
-          rm -rf "$D/.git"
-          cat > "$D/kp_tune.c" << 'EOF'
-          // SPDX-License-Identifier: GPL-2.0
-          #include <linux/cpufreq.h>
-          #include <linux/init.h>
-          #include <linux/list.h>
-          #include <linux/module.h>
-          #include <linux/mutex.h>
-          #include <linux/pm_qos.h>
-          #include <linux/slab.h>
-          #include <linux/workqueue.h>
-
-          extern int kp_active_mode(void);
-          extern void kp_set_mode(unsigned int level);
-
-          static unsigned int battery_max_pct = 70;
-          module_param(battery_max_pct, uint, 0644);
-          static unsigned int perf_min_pct = 50;
-          module_param(perf_min_pct, uint, 0644);
-
-          struct kpt_req {
-          	struct list_head node;
-          	struct cpufreq_policy *policy;
-          	struct freq_qos_request min, max;
-          };
-
-          static LIST_HEAD(kpt_list);
-          static DEFINE_MUTEX(kpt_lock);
-          static struct delayed_work kpt_work;
-
-          static void kpt_apply(struct kpt_req *r, int mode)
-          {
-          	unsigned int top = r->policy->cpuinfo.max_freq / 100;
-          	s32 min = FREQ_QOS_MIN_DEFAULT_VALUE;
-          	s32 max = FREQ_QOS_MAX_DEFAULT_VALUE;
-
-          	if (mode == 1)
-          		max = top * clamp(battery_max_pct, 40U, 100U);
-          	else if (mode == 3)
-          		min = top * min(perf_min_pct, 80U);
-
-          	freq_qos_update_request(&r->max, max);
-          	freq_qos_update_request(&r->min, min);
-          }
-
-          static void kpt_poll(struct work_struct *work)
-          {
-          	struct kpt_req *r;
-          	int mode = kp_active_mode();
-
-          	mutex_lock(&kpt_lock);
-          	list_for_each_entry(r, &kpt_list, node)
-          		kpt_apply(r, mode);
-          	mutex_unlock(&kpt_lock);
-          	queue_delayed_work(system_power_efficient_wq, &kpt_work, 2 * HZ);
-          }
-
-          static int kpt_policy(struct notifier_block *nb, unsigned long event, void *data)
-          {
-          	struct cpufreq_policy *policy = data;
-          	struct kpt_req *r, *tmp;
-
-          	mutex_lock(&kpt_lock);
-          	if (event == CPUFREQ_CREATE_POLICY) {
-          		r = kzalloc(sizeof(*r), GFP_KERNEL);
-          		if (!r)
-          			goto out;
-          		r->policy = policy;
-          		if (freq_qos_add_request(&policy->constraints, &r->min, FREQ_QOS_MIN,
-          					 FREQ_QOS_MIN_DEFAULT_VALUE) < 0) {
-          			kfree(r);
-          			goto out;
-          		}
-          		if (freq_qos_add_request(&policy->constraints, &r->max, FREQ_QOS_MAX,
-          					 FREQ_QOS_MAX_DEFAULT_VALUE) < 0) {
-          			freq_qos_remove_request(&r->min);
-          			kfree(r);
-          			goto out;
-          		}
-          		list_add(&r->node, &kpt_list);
-          	} else if (event == CPUFREQ_REMOVE_POLICY) {
-          		list_for_each_entry_safe(r, tmp, &kpt_list, node) {
-          			if (r->policy != policy)
-          				continue;
-          			freq_qos_remove_request(&r->min);
-          			freq_qos_remove_request(&r->max);
-          			list_del(&r->node);
-          			kfree(r);
-          		}
-          	}
-          out:
-          	mutex_unlock(&kpt_lock);
-          	return NOTIFY_OK;
-          }
-
-          static struct notifier_block kpt_nb = { .notifier_call = kpt_policy };
-
-          static int __init kpt_init(void)
-          {
-          	int ret = cpufreq_register_notifier(&kpt_nb, CPUFREQ_POLICY_NOTIFIER);
-
-          	if (ret)
-          		return ret;
-          	kp_set_mode(0);
-          	INIT_DEFERRABLE_WORK(&kpt_work, kpt_poll);
-          	queue_delayed_work(system_power_efficient_wq, &kpt_work, 2 * HZ);
-          	return 0;
-          }
-          late_initcall(kpt_init);
-          EOF
-          echo 'obj-$(CONFIG_KPROFILES) += kp_tune.o' >> "$D/Makefile"
-          sed -i '$ s|^endmenu|source "drivers/misc/kprofiles/Kconfig"\nendmenu|' drivers/misc/Kconfig
-          grep -q 'kprofiles/Kconfig' drivers/misc/Kconfig || { echo "[ERROR] Kconfig gagal diubah"; exit 1; }
-          echo 'obj-$(CONFIG_KPROFILES) += kprofiles/' >> drivers/misc/Makefile
-          CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
-          echo "CONFIG_KPROFILES=y" >> "$CONFIG_FILE"
-          NONE=$(grep -E '^[[:space:]]*config [A-Z0-9_]*NONE$' "$D/Kconfig" | awk '{print $2}' | head -n1 || true)
-          [ -n "$NONE" ] || { echo "[ERROR] Opsi tanpa-auto tidak ditemukan:"; cat "$D/Kconfig"; exit 1; }
-          echo "CONFIG_${NONE}=y" >> "$CONFIG_FILE"
-          echo "[OK] Kprofiles ditambahkan (CONFIG_${NONE}=y)"
-
-      - name: "🏎️ Add governor (${{ env.GOV_LIST }})"
-        if: ${{ contains(env.GOV_LIST, 'reflex') || contains(env.GOV_LIST, 'vorpal') }}
-        env:
-          GOV: ${{ env.GOV_LIST }}
-        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
-        run: |
-          set -euo pipefail
-          BASE="https://raw.githubusercontent.com/kusonekoworld-max/KonekoKernel-GKI/6d305296f0f662de972aa223bcb28789723462b2/.github/actions/build-kernel/patches"
-          CFG="arch/arm64/configs/$DEFCONFIG_FILE"
-          fetch() {
-            [ ! -e "kernel/sched/${1##*/}" ] || { echo "[ERROR] kernel/sched/${1##*/} sudah ada di source"; exit 1; }
-            curl -fsSL --retry 3 -o "kernel/sched/${1##*/}" "$BASE/$1"
-            echo "$2  kernel/sched/${1##*/}" | sha256sum -c -
-          }
-          add_gov() {
-            local up="${1^^}"
-            echo "obj-\$(CONFIG_CPU_FREQ_GOV_$up) += cpufreq_$1.o" >> kernel/sched/Makefile
-            sed -i "/^comment \"CPU frequency scaling drivers\"/i config CPU_FREQ_GOV_$up\n\tbool \"'$1' cpufreq governor\"\n\tdepends on CPU_FREQ \&\& SMP\n\tselect CPU_FREQ_GOV_ATTR_SET\n\tselect IRQ_WORK\n" drivers/cpufreq/Kconfig
-            grep -q "^config CPU_FREQ_GOV_$up\$" drivers/cpufreq/Kconfig || { echo "[ERROR] Kconfig $1 gagal ditambahkan"; exit 1; }
-            echo "CONFIG_CPU_FREQ_GOV_$up=y" >> "$CFG"
-          }
-          case "$GOV" in *reflex*)
-            fetch reflex/cpufreq_reflex.c dda6df62601e6e695bb476437cd2bfb7109b8e7fc7bd86e851934367157c8a8c
-            # Fix uclamp Reflex: pakai FREQUENCY_UTIL seperti schedutil
-            sed -i 's/= sched_cpu_util(rfx_c->cpu, max_cap);/= effective_cpu_util(rfx_c->cpu, cpu_util_cfs(rq), max_cap, FREQUENCY_UTIL, NULL);/' kernel/sched/cpufreq_reflex.c
-            grep -q 'max_cap, FREQUENCY_UTIL, NULL' kernel/sched/cpufreq_reflex.c || { echo "[ERROR] Fix uclamp Reflex gagal"; exit 1; }
-            add_gov reflex
-          ;; esac
-          case "$GOV" in *vorpal*)
-            fetch vorpal/cpufreq_vorpal.c be8fd4db383027e2ab78f85c3f3c698862c7cfc73a9c74199139fe5a824c949c
-            fetch vorpal/rfx_gki510_compat.c 979bc03cb15e489deb804fa66487afece465417e2d3ae45dd9a39f9b9c13bb90
-            sed -i 's/u = sched_cpu_util(cpu, max_cap);/u = effective_cpu_util(cpu, cpu_util_cfs(rq), max_cap, FREQUENCY_UTIL, NULL);/' kernel/sched/rfx_gki510_compat.c
-            grep -q 'max_cap, FREQUENCY_UTIL, NULL' kernel/sched/rfx_gki510_compat.c || { echo "[ERROR] Fix uclamp Vorpal gagal"; exit 1; }
-            add_gov vorpal
-            echo 'obj-$(CONFIG_CPU_FREQ_GOV_VORPAL) += rfx_gki510_compat.o' >> kernel/sched/Makefile
-            perl -0pi -e 's/(vorpal_gov_init\(void\)\n\{\n\tint ret;\n)/$1\tbool input_ok;\n/; s/if \(input_register_handler\(&rfx_input_handler\)\)\n/input_ok = !input_register_handler(&rfx_input_handler);\n\tif (!input_ok)\n/; s/\t\tinput_unregister_handler\(&rfx_input_handler\);\n(\t\tcancel_delayed_work_sync)/\t\tif (input_ok)\n\t\t\tinput_unregister_handler(&rfx_input_handler);\n$1/' kernel/sched/cpufreq_vorpal.c
-            [ "$(grep -c 'input_ok' kernel/sched/cpufreq_vorpal.c)" -ge 4 ] || { echo "[ERROR] Fix input handler Vorpal gagal"; exit 1; }
-          ;; esac
-          echo "[OK] Governor ditambahkan: $GOV"
-
-      - name: "🌅 Add governor schedhorizon"
-        if: ${{ contains(env.GOV_LIST, 'schedhorizon') }}
-        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
-        run: |
-          set -euo pipefail
-          [ ! -e kernel/sched/cpufreq_schedhorizon.c ] || { echo "[ERROR] schedhorizon sudah ada di source"; exit 1; }
-          python3 - << 'PYEOF'
-          import re
-          src = open('kernel/sched/cpufreq_schedutil.c').read()
-
-          def one(old, new):
-              global src
-              assert src.count(old) == 1, "anchor schedhorizon tidak cocok: " + old
-              src = src.replace(old, new)
-
-          # buang fungsi global milik schedutil (EAS) agar tidak dobel simbol
-          i = src.find('#ifdef CONFIG_ENERGY_MODEL\nstatic void rebuild_sd_workfn')
-          if i >= 0:
-              src = src[:i].rstrip() + '\n'
-
-          one('struct gov_attr_set\tattr_set;\n\tunsigned int\t\trate_limit_us;\n',
-              'struct gov_attr_set\tattr_set;\n\tunsigned int\t\trate_limit_us;\n'
-              '\tunsigned int\t\teff[4];\n\tunsigned int\t\tdelay_ms[4];\n\tint\t\t\tneff;\n')
-          one('\tbool\t\t\tneed_freq_update;\n};',
-              '\tbool\t\t\tneed_freq_update;\n\tint\t\t\tstep;\n\tu64\t\t\tsince;\n};')
-
-          flt = '''/* Tahan di frekuensi efisien sampai permintaan tinggi bertahan selama up_delay */
-          static unsigned int sugov_horizon(struct sugov_policy *sg_policy, unsigned int freq)
-          {
-          	struct sugov_tunables *t = sg_policy->tunables;
-          	int n = READ_ONCE(t->neff), s = sg_policy->step;
-          	u64 now;
-
-          	if (!n)
-          		return freq;
-          	if (s > n)
-          		s = 0;
-          	while (s && freq <= t->eff[s - 1]) {
-          		s--;
-          		sg_policy->since = 0;
-          	}
-          	if (s < n && freq > t->eff[s]) {
-          		now = local_clock();
-          		if (!sg_policy->since)
-          			sg_policy->since = now;
-          		if ((s64)(now - sg_policy->since) >= (s64)t->delay_ms[s] * NSEC_PER_MSEC) {
-          			s++;
-          			sg_policy->since = 0;
-          		}
-          		if (s < n && freq > t->eff[s])
-          			freq = t->eff[s];
-          	} else {
-          		sg_policy->since = 0;
-          	}
-          	sg_policy->step = s;
-          	return freq;
-          }
-
-          '''
-          m = re.search(r'/\*\*\n \* get_next_freq - |static unsigned int get_next_freq\(', src)
-          assert m, "get_next_freq tidak ditemukan"
-          src = src[:m.start()] + flt + src[m.start():]
-          one('\tif (freq == sg_policy->cached_raw_freq && !sg_policy->need_freq_update)\n',
-              '\tfreq = sugov_horizon(sg_policy, freq);\n\n'
-              '\tif (freq == sg_policy->cached_raw_freq && !sg_policy->need_freq_update)\n')
-
-          attrs = ''
-          for name, field, other in (('efficient_freq', 'eff', None), ('up_delay', 'delay_ms', None)):
-              store = '''static ssize_t %(n)s_store(struct gov_attr_set *attr_set, const char *buf, size_t count)
-          {
-          	struct sugov_tunables *t = to_sugov_tunables(attr_set);
-          	unsigned int v[4] = {0};
-          	int got = sscanf(buf, "%%u %%u %%u %%u", &v[0], &v[1], &v[2], &v[3]);
-
-          	if (got < 1)
-          		return -EINVAL;
-          	memcpy(t->%(f)s, v, sizeof(v));
-          %(extra)s	return count;
-          }
-          ''' % dict(n=name, f=field, extra='\tWRITE_ONCE(t->neff, v[0] ? got : 0);\n' if field == 'eff' else '')
-              attrs += '''static ssize_t %(n)s_show(struct gov_attr_set *attr_set, char *buf)
-          {
-          	struct sugov_tunables *t = to_sugov_tunables(attr_set);
-
-          	return sprintf(buf, "%%u %%u %%u %%u\\n", t->%(f)s[0], t->%(f)s[1], t->%(f)s[2], t->%(f)s[3]);
-          }
-
-          ''' % dict(n=name, f=field) + store + 'static struct governor_attr %s = __ATTR_RW(%s);\n\n' % (name, name)
-
-          one('static struct attribute *sugov_attrs[] = {\n\t&rate_limit_us.attr,\n',
-              attrs + 'static struct attribute *sugov_attrs[] = {\n\t&rate_limit_us.attr,\n'
-              '\t&efficient_freq.attr,\n\t&up_delay.attr,\n')
-
-          # tuning bawaan per cluster (% dari freq maksimum); acuan: github.com/yy688go/kebab-los24-kernel
-          rl = '\ttunables->rate_limit_us = cpufreq_policy_transition_delay_us(policy);\n'
-          one(rl, rl +
-              '\t{\n'
-              '\t\tunsigned int top = policy->cpuinfo.max_freq;\n'
-              '\t\tbool little = top < 2100000;\n\n'
-              '\t\ttunables->eff[0] = top / 100 * (little ? 69 : 57);\n'
-              '\t\ttunables->eff[1] = top / 100 * (little ? 84 : 73);\n'
-              '\t\ttunables->delay_ms[0] = 40;\n'
-              '\t\ttunables->delay_ms[1] = 50;\n'
-              '\t\ttunables->neff = 2;\n'
-              '\t}\n')
-
-          src = src.replace('CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL', 'CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDHORIZON')
-          src = re.sub(r'(\.name\s*=\s*)"schedutil"', r'\1"schedhorizon"', src)
-          src = re.sub(r'\bschedutil_gov\b', 'schedhorizon_gov', src)
-          assert '"schedhorizon"' in src, "nama governor gagal diganti"
-          open('kernel/sched/cpufreq_schedhorizon.c', 'w').write(src)
-          PYEOF
-          echo 'obj-$(CONFIG_CPU_FREQ_GOV_SCHEDHORIZON) += cpufreq_schedhorizon.o' >> kernel/sched/Makefile
-          sed -i "/^comment \"CPU frequency scaling drivers\"/i config CPU_FREQ_GOV_SCHEDHORIZON\n\tbool \"'schedhorizon' cpufreq governor\"\n\tdepends on CPU_FREQ \&\& SMP\n\tselect CPU_FREQ_GOV_ATTR_SET\n\tselect IRQ_WORK\n" drivers/cpufreq/Kconfig
-          grep -q '^config CPU_FREQ_GOV_SCHEDHORIZON$' drivers/cpufreq/Kconfig || { echo "[ERROR] Kconfig schedhorizon gagal"; exit 1; }
-          echo "CONFIG_CPU_FREQ_GOV_SCHEDHORIZON=y" >> "arch/arm64/configs/$DEFCONFIG_FILE"
-          echo "[OK] schedhorizon ditambahkan"
-
       - name: "🧰 Config tambahan (LZ4, MGLRU, wakelocks, WQ, OverlayFS, KALLSYMS_ALL)"
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         run: |
@@ -1647,11 +1328,6 @@ jobs:
           elif [ "$OPT" = "O2" ]; then
             check_opt O2 O3
           fi
-          if [ "${{ github.event.inputs.useKprofiles }}" = "yes" ]; then
-            [ -n "$CFG" ] && grep -q '^CONFIG_KPROFILES=y' "$CFG" || fail "CONFIG_KPROFILES tidak aktif di .config"
-            strings out/dist/Image | grep -q 'kp_tune\.' || fail "kp_tune tidak ada di Image"
-            echo "[OK] Kprofiles aktif"
-          fi
           if [ "${{ matrix.variant }}" = "ksu" ] && [ "${{ github.event.inputs.useNomount }}" = "yes" ]; then
             [ -n "$CFG" ] && grep -q '^CONFIG_NOMOUNT=y' "$CFG" || fail "CONFIG_NOMOUNT tidak aktif di .config"
             find out -type f -name 'nomount.o' | grep -q . || fail "nomount.o tidak ikut terkompilasi ke kernel"
@@ -1673,11 +1349,6 @@ jobs:
               grep -q "^CONFIG_${sym}=y" "$CFG" || echo "::warning::CONFIG_${sym} tidak aktif di .config"
             done
             grep -q '^CONFIG_ZRAM=m' "$CFG" && echo "ℹ️ ZRAM=m: default LZ4 hanya efektif bila zram.ko dari build ini dipakai"
-          fi
-          if [[ "${{ env.GOV_LIST }}" == *schedhorizon* ]]; then
-            [ -n "$CFG" ] && grep -q '^CONFIG_CPU_FREQ_GOV_SCHEDHORIZON=y' "$CFG" || fail "schedhorizon tidak aktif di .config"
-            strings out/dist/Image | grep -q 'schedhorizon' || fail "schedhorizon tidak ada di Image"
-            echo "[OK] schedhorizon aktif"
           fi
           WW="${{ github.event.inputs.useWestwood }}"
           if [ "$WW" != "no" ] && [ -n "$CFG" ]; then
@@ -1782,9 +1453,7 @@ jobs:
       IN_NAME: ${{ github.event.inputs.kernelName }}
       IN_SOURCE: ${{ github.event.inputs.kernelSource }}
       IN_VARIANT: ${{ github.event.inputs.buildKSU }}
-      IN_KPROFILES: ${{ github.event.inputs.useKprofiles }}
       IN_WESTWOOD: ${{ github.event.inputs.useWestwood }}
-      IN_GOV: "${{ format('{0} {1} {2}', github.event.inputs.govReflex == 'true' && 'reflex' || '', github.event.inputs.govVorpal == 'true' && 'vorpal' || '', github.event.inputs.govSchedhorizon == 'true' && 'schedhorizon' || '') }}"
     steps:
       - name: "📥 Download Image"
         uses: actions/download-artifact@v7
@@ -1931,15 +1600,10 @@ jobs:
           credit "Sultan Alsawaf / belowzeroiq: localversion patches"
           credit "osm0sis: AnyKernel3"
           credit "showdo / vc-teahouse: Baseband-guard"
-          case "$IN_GOV" in *reflex*) credit "Masahito Suzuki: Reflex governor" ;; esac
-          case "$IN_GOV" in *vorpal*) credit "Templar Dev (Steambot12): Vorpal governor" ;; esac
-          case "$IN_GOV" in *schedhorizon*) credit "Rafael J. Wysocki / Intel: schedutil (dasar schedhorizon)"; credit "Pembuat asli konsep schedhorizon (efficient_freq/up_delay)"; credit "yy688go (kebab-los24-kernel): acuan tuning"; echo "Tuning reference: https://github.com/yy688go/kebab-los24-kernel" >> AnyKernel3/CREDITS.txt ;; esac
-          case "$IN_GOV" in *reflex*|*vorpal*) credit "kusonekoworld-max (KonekoKernel-GKI / MomenToMoiX-Kernel-GKI): governor port & patches"; echo "Governor patches: https://github.com/kusonekoworld-max/KonekoKernel-GKI" >> AnyKernel3/CREDITS.txt ;; esac
           if [ -n "$KSU_HASH" ]; then credit "$ROOT_CREDIT"; echo "Root: $ROOT_URL" >> AnyKernel3/CREDITS.txt; fi
           [ "$SUSFS" = "yes" ] && credit "simonpunk: SUSFS"
           [ "$NOMOUNT" = "yes" ] && credit "maxsteeel: NoMount"
           [ "$BBR3" = "yes" ] && credit "Google / WildKernels: BBRv3"
-          [ "$IN_KPROFILES" = "yes" ] && credit "Dakkshesh (beakthoven): Kprofiles"
           [ "$IN_WESTWOOD" != "no" ] && credit "Saverio Mascolo dkk: TCP Westwood+"
           [ -n "$CLANG_CREDIT_LABEL" ] && credit "$CLANG_CREDIT_LABEL: compiler"
           {
