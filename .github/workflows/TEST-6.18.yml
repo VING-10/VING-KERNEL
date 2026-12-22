@@ -49,7 +49,7 @@ on:
         required: true
         type: choice
         default: "bakasu"
-        options: ["bakasu", "ksunext", "finasu"]
+        options: ["ksunext", "bakasu", "finasu"]
       kernelName:
         description: "Nama kernel (akhiran uname -r dan nama zip), hanya A-Z a-z 0-9 . _ -"
         required: true
@@ -76,6 +76,16 @@ on:
         required: false
         type: string
         default: "main"
+      buildToolsRepo:
+        description: "Repo kernel-build-tools (berisi linux_musl-x86/bin)"
+        required: false
+        type: string
+        default: "https://android.googlesource.com/kernel/prebuilts/build-tools"
+      buildToolsRef:
+        description: "Branch/tag kernel-build-tools (bawaan source: main-kernel-2026)"
+        required: false
+        type: string
+        default: "main-kernel-2026"
       useBbg:
         description: "Baseband-guard (pelindung partisi baseband/boot)"
         required: false
@@ -87,12 +97,7 @@ on:
         required: false
         type: choice
         default: "300Hz"
-        options:
-          - "default"
-          - "100Hz"
-          - "250Hz"
-          - "300Hz"
-          - "1000Hz"
+        options: ["default", "100Hz", "250Hz", "300Hz", "1000Hz"]
       optimizationLevel:
         description: "Level optimasi compiler"
         required: false
@@ -104,29 +109,33 @@ on:
         required: true
         type: choice
         default: "thin"
-        options:
-          - "thin"
-          - "full"
+        options: ["thin", "full"]
       bbrVersion:
         description: "TCP BBR: bbr (BBRv1 bawaan tree, teruji) | bbr3 (CachyOS 6.18/bbr3, eksperimental) | no"
         required: true
         type: choice
-        default: "bbr"
-        options:
-          - "bbr"
-          - "bbr3"
-          - "no"
+        default: "bbr3"
+        options: ["bbr3", "bbr", "no"]
       useWestwood:
         description: "TCP Westwood+: no | tersedia | default"
         required: false
         type: choice
         default: "tersedia"
-        options:
-          - "no"
-          - "tersedia"
-          - "default"
+        options: ["no", "tersedia", "default"]
+      extraConfig:
+        description: "Config tambahan: LZ4 zram, MGLRU, wakelocks, WQ power efficient, OverlayFS, KALLSYMS_ALL"
+        required: false
+        type: choice
+        default: "yes"
+        options: ["yes", "no"]
       useNomount:
         description: "NoMount di varian ksu - EKSPERIMENTAL, versi modul harus sama dengan driver"
+        required: false
+        type: choice
+        default: "no"
+        options: ["no", "yes"]
+      cleanLocalversion:
+        description: "uname -r bersih: yes = akhiran -<kernelName> saja | no = tambah -g<git hash>"
         required: false
         type: choice
         default: "no"
@@ -158,6 +167,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       variants: ${{ steps.p.outputs.variants }}
+      suffix: ${{ steps.p.outputs.suffix }}
       kernel_name: ${{ steps.p.outputs.kernel_name }}
       ksu_repo: ${{ steps.p.outputs.ksu_repo }}
       ksu_sha: ${{ steps.p.outputs.ksu_sha }}
@@ -177,6 +187,7 @@ jobs:
           IN_KSU_REPO: ${{ inputs.ksuRepo }}
           IN_KSU_REF: ${{ inputs.ksuRef }}
           IN_NOMOUNT: ${{ inputs.useNomount }}
+          IN_CLEAN: ${{ inputs.cleanLocalversion }}
           IN_BBR: ${{ inputs.bbrVersion }}
           IN_REPO: ${{ inputs.repo }}
           IN_BRANCH: ${{ inputs.repoBranch }}
@@ -195,6 +206,14 @@ jobs:
             *[!A-Za-z0-9._-]*) fail "kernelName '$NAME' hanya boleh huruf, angka, titik, garis bawah, strip (dipakai di uname -r dan nama modul)" ;;
           esac
           echo "kernel_name=$NAME" >> "$GITHUB_OUTPUT"
+
+          SUFFIX="-$NAME"
+          if [ "$IN_CLEAN" = "no" ]; then
+            H=$(git ls-remote "https://github.com/${IN_REPO}" "refs/heads/${IN_BRANCH}" | cut -c1-12)
+            [ -n "$H" ] || fail "Hash branch ${IN_BRANCH} tidak ditemukan"
+            SUFFIX="-${NAME}-g${H}"
+          fi
+          echo "suffix=$SUFFIX" >> "$GITHUB_OUTPUT"
 
           case "$IN_VARIANT" in
             both) echo 'variants=["ksu","noksu"]' >> "$GITHUB_OUTPUT" ;;
@@ -385,6 +404,10 @@ jobs:
     timeout-minutes: 360
     env:
       KNAME: ${{ needs.plan.outputs.kernel_name }}
+      SUFFIX: ${{ needs.plan.outputs.suffix }}
+      IN_EXTRA: ${{ inputs.extraConfig }}
+      TOOLS_REPO: ${{ inputs.buildToolsRepo }}
+      TOOLS_REF: ${{ inputs.buildToolsRef }}
       IN_LTO: ${{ inputs.ltoMode }}
       IN_TICK: ${{ inputs.tickRate }}
       IN_BBR: ${{ inputs.bbrVersion }}
@@ -520,6 +543,18 @@ jobs:
           sed -i '/ERROR: Expected AOSP Android clang/{n;s/exit 1/echo "lanjut dengan Clang pilihan"/}' "$S"
           grep -A1 'Expected AOSP Android clang' "$S" | grep -q 'lanjut dengan' || { echo "❌ Pengecekan Clang di script berubah"; exit 1; }
 
+      - name: "🔧 Siapkan kernel-build-tools pilihan"
+        if: ${{ inputs.buildToolsRepo != 'https://android.googlesource.com/kernel/prebuilts/build-tools' || inputs.buildToolsRef != 'main-kernel-2026' }}
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/kbt-alt"
+          git clone -q --depth=1 ${TOOLS_REF:+--branch "$TOOLS_REF"} "$TOOLS_REPO" "$D"
+          B="$D/linux_musl-x86/bin"; [ -d "$B" ] || B="$D/linux-x86/bin"
+          for t in pahole mkfs.erofs fsck.erofs; do
+            [ -x "$B/$t" ] || { echo "❌ $t tidak ada di kernel-build-tools pilihan"; exit 1; }
+          done
+          echo "KBT_ALT=$B" >> "$GITHUB_ENV"
+
       - name: "🧰 Susun opsi config"
         run: |
           set -euo pipefail
@@ -552,6 +587,12 @@ jobs:
             [ -z "$NOMOUNT_TAG" ] || ARGS="$ARGS --enable KEYS --enable NOMOUNT"
           fi
           [ -z "${CLANG_ALT:-}" ] || ARGS="$ARGS --disable WERROR"
+          if [ "$IN_EXTRA" = "yes" ]; then
+            for c in ZRAM_BACKEND_LZ4 ZRAM_DEF_COMP_LZ4 LRU_GEN LRU_GEN_ENABLED PM_WAKELOCKS \
+                     WQ_POWER_EFFICIENT_DEFAULT OVERLAY_FS KALLSYMS KALLSYMS_ALL TMPFS_XATTR TMPFS_POSIX_ACL; do
+              ARGS="$ARGS --enable $c"
+            done
+          fi
           echo "EXTRA_CONFIG_ARGS=${ARGS# }" >> "$GITHUB_ENV"
           echo "ℹ️ EXTRA_CONFIG_ARGS:${ARGS:- (kosong)}"
 
@@ -560,11 +601,11 @@ jobs:
           STAGE: gki
           VARIANT: ${{ matrix.variant == 'ksu' && 'bakasu' || 'noksu' }}
           LTO_MODE: ${{ inputs.ltoMode }}
-          LOCALVERSION: "-${{ needs.plan.outputs.kernel_name }}"
+          LOCALVERSION: "${{ needs.plan.outputs.suffix }}"
           LLD_THREADS: "1"
         run: |
           export CLANG_BIN="${CLANG_ALT:-$PWD/prebuilts/clang-repo/clang-r584948c/bin}"
-          export KBUILD_TOOLS_BIN="$PWD/prebuilts/kbt/linux_musl-x86/bin"
+          export KBUILD_TOOLS_BIN="${KBT_ALT:-$PWD/prebuilts/kbt/linux_musl-x86/bin}"
           export MAKE43_BIN="$PWD/prebuilts/make43/bin"
           ( while true; do sleep 60; echo "[MON $(date -u +%H:%M)] ram_avail=$(free -m | awk '/Mem:/{print $7}')MB swap=$(free -m | awk '/Swap:/{print $3}')MB"; done ) &
           bash ws/kernel_platform/ci/scripts/build_sapphire_ci.sh
@@ -583,7 +624,7 @@ jobs:
 
           KREL=$(cat "$O/include/config/kernel.release")
           echo "ℹ️ kernel.release = $KREL"
-          case "$KREL" in *"-${KNAME}") ;; *) bad "kernel.release ($KREL) tidak berakhiran -${KNAME}" ;; esac
+          case "$KREL" in *"${SUFFIX}") ;; *) bad "kernel.release ($KREL) tidak berakhiran ${SUFFIX}" ;; esac
 
           WANT=$(printf '%s' "$IN_LTO" | tr 'a-z' 'A-Z')
           grep -q "^CONFIG_LTO_CLANG_${WANT}=y" "$CFG" && echo "✔ LTO: $IN_LTO" || bad "LTO di .config tidak sesuai pilihan ($IN_LTO)"
@@ -652,6 +693,10 @@ jobs:
     timeout-minutes: 360
     env:
       KNAME: ${{ needs.plan.outputs.kernel_name }}
+      SUFFIX: ${{ needs.plan.outputs.suffix }}
+      IN_EXTRA: ${{ inputs.extraConfig }}
+      TOOLS_REPO: ${{ inputs.buildToolsRepo }}
+      TOOLS_REF: ${{ inputs.buildToolsRef }}
       IN_LTO: ${{ inputs.ltoMode }}
       IN_BBR: ${{ inputs.bbrVersion }}
       IN_WESTWOOD: ${{ inputs.useWestwood }}
@@ -776,6 +821,18 @@ jobs:
           sed -i '/ERROR: Expected AOSP Android clang/{n;s/exit 1/echo "lanjut dengan Clang pilihan"/}' "$S"
           grep -A1 'Expected AOSP Android clang' "$S" | grep -q 'lanjut dengan' || { echo "❌ Pengecekan Clang di script berubah"; exit 1; }
 
+      - name: "🔧 Siapkan kernel-build-tools pilihan"
+        if: ${{ inputs.buildToolsRepo != 'https://android.googlesource.com/kernel/prebuilts/build-tools' || inputs.buildToolsRef != 'main-kernel-2026' }}
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/kbt-alt"
+          git clone -q --depth=1 ${TOOLS_REF:+--branch "$TOOLS_REF"} "$TOOLS_REPO" "$D"
+          B="$D/linux_musl-x86/bin"; [ -d "$B" ] || B="$D/linux-x86/bin"
+          for t in pahole mkfs.erofs fsck.erofs; do
+            [ -x "$B/$t" ] || { echo "❌ $t tidak ada di kernel-build-tools pilihan"; exit 1; }
+          done
+          echo "KBT_ALT=$B" >> "$GITHUB_ENV"
+
       - uses: actions/download-artifact@v4
         with:
           name: out-gki-${{ matrix.variant }}
@@ -807,14 +864,14 @@ jobs:
           STAGE: modules
           VARIANT: ${{ matrix.variant == 'ksu' && 'bakasu' || 'noksu' }}
           LTO_MODE: ${{ inputs.ltoMode }}
-          LOCALVERSION: "-${{ needs.plan.outputs.kernel_name }}"
+          LOCALVERSION: "${{ needs.plan.outputs.suffix }}"
           LLD_THREADS: "2"
         run: |
           tar -I zstd -C ws/kernel_platform -xf out-gki.tar.zst && rm -f out-gki.tar.zst
           find ws/kernel_platform/out-gki/include ws/kernel_platform/out-gki/scripts ws/kernel_platform/out-gki/tools \
                ws/kernel_platform/out-gki/Module.symvers ws/kernel_platform/out-gki/vmlinux -exec touch -c {} + 2>/dev/null || true
           export CLANG_BIN="${CLANG_ALT:-$PWD/prebuilts/clang-repo/clang-r584948c/bin}"
-          export KBUILD_TOOLS_BIN="$PWD/prebuilts/kbt/linux_musl-x86/bin"
+          export KBUILD_TOOLS_BIN="${KBT_ALT:-$PWD/prebuilts/kbt/linux_musl-x86/bin}"
           export MAKE43_BIN="$PWD/prebuilts/make43/bin"
           bash ws/kernel_platform/ci/scripts/build_sapphire_ci.sh
 
