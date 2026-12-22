@@ -1432,6 +1432,19 @@ jobs:
           echo "✔ Job paralel: $JOBS"
           export BUILD_CONFIG=${{ env.kernelDir }}/${{ env.kernelName }}/build.config.gki.aarch64
           [ "${{ github.event.inputs.rootType }}" = "finasu" ] && export SKIP_MRPROPER=1
+          # Batas RAM keras: sisakan 2,5 GB untuk agen runner
+          CG=/sys/fs/cgroup/kbuild
+          MEM_MAX=$(awk '/^MemTotal:/{printf "%.0f", ($2 - 2621440) * 1024}' /proc/meminfo)
+          if echo "+memory +cpu" | sudo tee /sys/fs/cgroup/cgroup.subtree_control >/dev/null \
+             && sudo mkdir -p "$CG" \
+             && echo "$MEM_MAX" | sudo tee "$CG/memory.max" >/dev/null \
+             && echo 50 | sudo tee "$CG/cpu.weight" >/dev/null \
+             && echo $$ | sudo tee "$CG/cgroup.procs" >/dev/null; then
+            echo "✔ Batas RAM build: $((MEM_MAX / 1024 / 1024)) MB"
+          else
+            echo "::warning::Batas RAM gagal dipasang"
+          fi
+          free -h; swapon --show
           : > "$RUNNER_TEMP/build.log"
           run_build() {
             nice -n 10 ionice -c2 -n7 build/build.sh -j"$JOBS" $EXTRA_LD HOSTCC=/usr/bin/gcc HOSTCXX=/usr/bin/g++ HOSTLD=/usr/bin/ld HOSTAR=/usr/bin/ar HOSTCFLAGS= HOSTLDFLAGS= "$@" 2>&1 | tee -a "$RUNNER_TEMP/build.log"
