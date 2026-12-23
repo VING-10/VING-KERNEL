@@ -1,4 +1,4 @@
-name: "SUSFS TEST"
+name: "CLO PURE"
 
 env:
   OUT_DIR: "out"
@@ -9,14 +9,16 @@ on:
   workflow_dispatch:
     inputs:
       kernelSource:
-        description: "Sumber: google = GKI polos | clo = GKI+CLO | both = google+clo (pilih saat flash) | saroj | angel | custom"
+        description: "Sumber: google = GKI polos | clo = GKI+CLO | clo-pure = CLO tanpa merge GKI | both-gkica = google+clo GKICA | both-pure = google+CLO pure (pilih saat flash) | saroj | angel | custom"
         required: true
         type: choice
         default: "google"
         options:
           - "google"
           - "clo"
-          - "both"
+          - "clo-pure"
+          - "both-gkica"
+          - "both-pure"
           - "saroj"
           - "angel"
           - "custom"
@@ -131,14 +133,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        source: ${{ fromJSON(github.event.inputs.kernelSource == 'both' && '["google","clo"]' || format('["{0}"]', github.event.inputs.kernelSource)) }}
+        source: ${{ fromJSON(github.event.inputs.kernelSource == 'both-gkica' && '["google","clo"]' || github.event.inputs.kernelSource == 'both-pure' && '["google","clo-pure"]' || format('["{0}"]', github.event.inputs.kernelSource)) }}
         variant: ${{ fromJSON(github.event.inputs.buildKSU == 'both' && '["noksu","ksu"]' || (github.event.inputs.buildKSU == 'ksu' && '["ksu"]' || '["noksu"]')) }}
     env:
       kernelDir: common_${{ github.event.inputs.kernelDevice }}
       kernelName: common
       WORK_DIR: ${{ github.workspace }}
-      SRC_URL: ${{ (matrix.source == 'google' && 'https://android.googlesource.com/kernel/common') || (matrix.source == 'clo' && 'https://github.com/Codename-riho/Kernel_builder') || (matrix.source == 'saroj' && 'https://github.com/saroj-nokia/kernel_xiaomi_sapphire') || (matrix.source == 'angel' && 'https://github.com/The-Angel-Place-Sapphire/kernel_xiaomi_sapphire') || github.event.inputs.kernelSourceURL }}
-      SRC_BRANCH: ${{ (matrix.source == 'google' && 'android13-5.15-lts') || (matrix.source == 'clo' && 'GKICA') || ((matrix.source == 'saroj' || matrix.source == 'angel') && 'lineage-23.2') || '' }}
+      SRC_URL: ${{ (matrix.source == 'google' && 'https://android.googlesource.com/kernel/common') || (matrix.source == 'clo' && 'https://github.com/Codename-riho/Kernel_builder') || (matrix.source == 'clo-pure' && 'https://git.codelinaro.org/clo/la/kernel/msm-5.15.git') || (matrix.source == 'saroj' && 'https://github.com/saroj-nokia/kernel_xiaomi_sapphire') || (matrix.source == 'angel' && 'https://github.com/The-Angel-Place-Sapphire/kernel_xiaomi_sapphire') || github.event.inputs.kernelSourceURL }}
+      SRC_BRANCH: ${{ (matrix.source == 'google' && 'android13-5.15-lts') || (matrix.source == 'clo' && 'GKICA') || (matrix.source == 'clo-pure' && 'kernel.lnx.5.15.r1-rel') || ((matrix.source == 'saroj' || matrix.source == 'angel') && 'lineage-23.2') || '' }}
 
     steps:
       - name: "🧪 Validasi input (kernelName, source & root)"
@@ -261,7 +263,7 @@ jobs:
           fi
 
       - name: "🩹 Fixup CLO"
-        if: ${{ matrix.source == 'clo' }}
+        if: ${{ matrix.source == 'clo' || matrix.source == 'clo-pure' }}
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         run: |
           set -euo pipefail
@@ -1456,7 +1458,11 @@ jobs:
           [ -n "$NAME" ] || NAME="VING"
           ZIP_BASE=$(printf '%s' "$NAME" | LC_ALL=C tr -cd 'A-Za-z0-9._-')
           [ -n "$ZIP_BASE" ] || ZIP_BASE="Kernel"
-          if [ "$IN_SOURCE" = "both" ]; then SOURCES="google clo"; else SOURCES="$IN_SOURCE"; fi
+          case "$IN_SOURCE" in
+            both-gkica) SOURCES="google clo" ;;
+            both-pure) SOURCES="google clo-pure" ;;
+            *) SOURCES="$IN_SOURCE" ;;
+          esac
           case "$IN_VARIANT" in both) VARIANTS="noksu ksu" ;; *) VARIANTS="$IN_VARIANT" ;; esac
           if [ -f parts/Image ]; then
             D="parts/kernel-$SOURCES-$VARIANTS"
@@ -1520,9 +1526,9 @@ jobs:
             ui_print " "
             ui_print "Pilih source kernel:"
             ui_print "  VOL + : GKI (Google)"
-            ui_print "  VOL - : CLO"
+            ui_print "  VOL - : @ALTNAME@"
             ask_key
-            if [ "$KEY" = "up" ]; then SRC=google; else SRC=clo; fi
+            if [ "$KEY" = "up" ]; then SRC=google; else SRC=@ALT@; fi
             ui_print "- Source: $SRC"
             sleep 1
           fi
@@ -1544,14 +1550,16 @@ jobs:
           grep -q '^# Kernel selection function' "$AK" && grep -q '^# boot install' "$AK" \
             || { echo "[ERROR] Struktur anykernel.sh berubah, menu tidak bisa dipasang"; exit 1; }
           ASK_SRC=0; ASK_VAR=0; DEF_VAR=${VARIANTS%% *}
-          [ "$IN_SOURCE" = "both" ] && ASK_SRC=1
+          ALT=${SOURCES##* }
+          case "$ALT" in clo-pure) ALT_NAME="CLO Pure" ;; *) ALT_NAME="CLO GKICA" ;; esac
+          case "$IN_SOURCE" in both-*) ASK_SRC=1 ;; esac
           [ "$IN_VARIANT" = "both" ] && ASK_VAR=1
           LINE=""
           if [ "$ASK_SRC$ASK_VAR" = "00" ]; then
             mv "AnyKernel3/Image.$FIRST_SRC.$DEF_VAR" AnyKernel3/Image
             rm -f AnyKernel3/choose_kernel.sh
           else
-            sed -i "s/@SRC@/$FIRST_SRC/; s/@VAR@/$DEF_VAR/; s/@ASK_SRC@/$ASK_SRC/; s/@ASK_VAR@/$ASK_VAR/" AnyKernel3/choose_kernel.sh
+            sed -i "s/@SRC@/$FIRST_SRC/; s/@VAR@/$DEF_VAR/; s/@ASK_SRC@/$ASK_SRC/; s/@ASK_VAR@/$ASK_VAR/; s/@ALT@/$ALT/; s/@ALTNAME@/$ALT_NAME/" AnyKernel3/choose_kernel.sh
             LINE='. $AKHOME/choose_kernel.sh'
           fi
           LINE="$LINE" awk '/^# Kernel selection function/{print ENVIRON["LINE"]; print ""; skip=1} /^# boot install/{skip=0} !skip' "$AK" > ak.tmp
@@ -1571,6 +1579,9 @@ jobs:
                 credit "Qualcomm / CodeLinaro: CLO code"
                 credit "Xiaomi: vendor changes in GKICA"
                 credit "Google (AOSP): GKI base"
+                credit "belowzeroiq: gki fixup patch" ;;
+              clo-pure)
+                credit "Qualcomm / CodeLinaro: CLO msm-5.15 source"
                 credit "belowzeroiq: gki fixup patch" ;;
               saroj)
                 credit "Angel (The-Angel-Place-Sapphire): kernel source"
@@ -1606,6 +1617,7 @@ jobs:
               case "$s" in
                 google) LABEL="Google (GKI)" ;;
                 clo) LABEL="GKICA (Codename-riho)" ;;
+                clo-pure) LABEL="CLO Pure" ;;
                 saroj|angel) LABEL="Angel (sapphire)" ;;
                 *) LABEL="Custom" ;;
               esac
@@ -1666,7 +1678,9 @@ jobs:
           case "$IN_SOURCE" in
             google) SRC_TAG="GKI" ;;
             clo) SRC_TAG="CLO" ;;
-            both) SRC_TAG="GKI+CLO" ;;
+            clo-pure) SRC_TAG="CLO-PURE" ;;
+            both-gkica) SRC_TAG="GKI+CLO-GKICA" ;;
+            both-pure) SRC_TAG="GKI+CLO-PURE" ;;
             saroj) SRC_TAG="SAROJ" ;;
             angel) SRC_TAG="ANGEL" ;;
             custom) SRC_TAG="CUSTOM" ;;
