@@ -24,7 +24,7 @@
 #  Fitur VING: LTO, tick rate, optimasi compiler, BBG, BBRv3, Westwood+,
 #              NoMount (eksperimental), device check, nama kernel, kredit
 # =====================================================================
-name: "VING KERNEL BUILDER 6.18"
+name: "VING-KERNEL-BUILDER-6.18"
 
 on:
   workflow_dispatch:
@@ -56,16 +56,6 @@ on:
         required: true
         type: string
         default: "VING"
-      ksuRepo:
-        description: "Repo root (kosong = bawaan: ksunext rifsxd/KernelSU-Next | bakasu Baka-SU/BakaSU | finasu LyraVoid/FinaSU)"
-        required: false
-        type: string
-        default: ""
-      ksuRef:
-        description: "Branch/tag/commit root (kosong = bawaan: ksunext next | bakasu main | finasu rilis stabil terbaru)"
-        required: false
-        type: string
-        default: ""
       clangProvider:
         description: "Sumber Clang (bawaan: AOSP terbaru; r584948c = versi lama yang dipakai source)"
         required: true
@@ -77,22 +67,6 @@ on:
         required: false
         type: string
         default: "main"
-      buildToolsRepo:
-        description: "Repo kernel-build-tools (berisi linux_musl-x86/bin)"
-        required: false
-        type: string
-        default: "https://android.googlesource.com/kernel/prebuilts/build-tools"
-      buildToolsRef:
-        description: "Branch/tag kernel-build-tools (bawaan source: main-kernel-2026)"
-        required: false
-        type: string
-        default: "main-kernel-2026"
-      useBbg:
-        description: "Baseband-guard (BBG): LSM pelindung partisi baseband/boot"
-        required: true
-        type: choice
-        default: "yes"
-        options: ["yes", "no"]
       tickRate:
         description: "Kernel tick rate (Hz). default = bawaan tree (250Hz)"
         required: false
@@ -117,42 +91,12 @@ on:
         type: choice
         default: "bbr3"
         options: ["bbr3", "bbr", "no"]
-      useWestwood:
-        description: "TCP Westwood+: no | tersedia | default"
-        required: false
-        type: choice
-        default: "tersedia"
-        options: ["no", "tersedia", "default"]
-      extraConfig:
-        description: "Config tambahan: LZ4 zram, MGLRU, wakelocks, WQ power efficient, OverlayFS, KALLSYMS_ALL"
-        required: false
-        type: choice
-        default: "yes"
-        options: ["yes", "no"]
       useNomount:
         description: "NoMount di varian ksu - EKSPERIMENTAL, versi modul harus sama dengan driver"
         required: false
         type: choice
         default: "no"
         options: ["no", "yes"]
-      cleanLocalversion:
-        description: "uname -r bersih: yes = akhiran -<kernelName> saja | no = tambah -g<git hash>"
-        required: false
-        type: choice
-        default: "no"
-        options: ["no", "yes"]
-      deviceCheck:
-        description: "Installer hanya mau jalan di sapphire/sapphiren"
-        required: false
-        type: choice
-        default: "yes"
-        options: ["yes", "no"]
-      repackZip:
-        description: "Ganti nama zip + CREDITS.txt (no = nama asli dari pipeline)"
-        required: true
-        type: choice
-        default: "yes"
-        options: ["yes", "no"]
 
 permissions:
   contents: read
@@ -185,16 +129,15 @@ jobs:
           IN_VARIANT: ${{ inputs.variant }}
           IN_NAME: ${{ inputs.kernelName }}
           IN_ROOT: ${{ inputs.rootType }}
-          IN_KSU_REPO: ${{ inputs.ksuRepo }}
-          IN_KSU_REF: ${{ inputs.ksuRef }}
+          IN_KSU_REPO: ""
+          IN_KSU_REF: ""
           IN_NOMOUNT: ${{ inputs.useNomount }}
-          IN_CLEAN: ${{ inputs.cleanLocalversion }}
           IN_BBR: ${{ inputs.bbrVersion }}
           IN_REPO: ${{ inputs.repo }}
           IN_BRANCH: ${{ inputs.repoBranch }}
           IN_LTO: ${{ inputs.ltoMode }}
           IN_TICK: ${{ inputs.tickRate }}
-          IN_WESTWOOD: ${{ inputs.useWestwood }}
+          IN_WESTWOOD: "tersedia"
         run: |
           set -uo pipefail
           fail() { echo "[ERROR] $1"; exit 1; }
@@ -209,11 +152,6 @@ jobs:
           echo "kernel_name=$NAME" >> "$GITHUB_OUTPUT"
 
           SUFFIX="-$NAME"
-          if [ "$IN_CLEAN" = "no" ]; then
-            H=$(git ls-remote "https://github.com/${IN_REPO}" "refs/heads/${IN_BRANCH}" | cut -c1-12)
-            [ -n "$H" ] || fail "Hash branch ${IN_BRANCH} tidak ditemukan"
-            SUFFIX="-${NAME}-g${H}"
-          fi
           echo "suffix=$SUFFIX" >> "$GITHUB_OUTPUT"
 
           case "$IN_VARIANT" in
@@ -405,14 +343,14 @@ jobs:
     env:
       KNAME: ${{ needs.plan.outputs.kernel_name }}
       SUFFIX: ${{ needs.plan.outputs.suffix }}
-      IN_EXTRA: ${{ inputs.extraConfig }}
-      TOOLS_REPO: ${{ inputs.buildToolsRepo }}
-      TOOLS_REF: ${{ inputs.buildToolsRef }}
+      IN_EXTRA: "yes"
+      TOOLS_REPO: "https://android.googlesource.com/kernel/prebuilts/build-tools"
+      TOOLS_REF: "main-kernel-2026"
       IN_LTO: ${{ inputs.ltoMode }}
       IN_TICK: ${{ inputs.tickRate }}
       IN_BBR: ${{ inputs.bbrVersion }}
-      IN_WESTWOOD: ${{ inputs.useWestwood }}
-      IN_BBG: ${{ inputs.useBbg }}
+      IN_WESTWOOD: "tersedia"
+      IN_BBG: "yes"
       IN_OPT: ${{ inputs.optimizationLevel }}
       ROOT_TYPE: ${{ inputs.rootType }}
       KSU_REPO: ${{ needs.plan.outputs.ksu_repo }}
@@ -542,18 +480,6 @@ jobs:
           S=ws/kernel_platform/ci/scripts/build_all_ci.sh
           sed -i '/ERROR: Expected AOSP Android clang/{n;s/exit 1/echo "lanjut dengan Clang pilihan"/}' "$S"
           grep -A1 'Expected AOSP Android clang' "$S" | grep -q 'lanjut dengan' || { echo "[ERROR] Pengecekan Clang di script berubah"; exit 1; }
-
-      - name: "🔧 Siapkan kernel-build-tools pilihan"
-        if: ${{ inputs.buildToolsRepo != 'https://android.googlesource.com/kernel/prebuilts/build-tools' || inputs.buildToolsRef != 'main-kernel-2026' }}
-        run: |
-          set -euo pipefail
-          D="$RUNNER_TEMP/kbt-alt"
-          git clone -q --depth=1 ${TOOLS_REF:+--branch "$TOOLS_REF"} "$TOOLS_REPO" "$D"
-          B="$D/linux_musl-x86/bin"; [ -d "$B" ] || B="$D/linux-x86/bin"
-          for t in pahole mkfs.erofs fsck.erofs; do
-            [ -x "$B/$t" ] || { echo "[ERROR] $t tidak ada di kernel-build-tools pilihan"; exit 1; }
-          done
-          echo "KBT_ALT=$B" >> "$GITHUB_ENV"
 
       - name: "🧰 Susun opsi config"
         run: |
@@ -694,13 +620,13 @@ jobs:
     env:
       KNAME: ${{ needs.plan.outputs.kernel_name }}
       SUFFIX: ${{ needs.plan.outputs.suffix }}
-      IN_EXTRA: ${{ inputs.extraConfig }}
-      TOOLS_REPO: ${{ inputs.buildToolsRepo }}
-      TOOLS_REF: ${{ inputs.buildToolsRef }}
+      IN_EXTRA: "yes"
+      TOOLS_REPO: "https://android.googlesource.com/kernel/prebuilts/build-tools"
+      TOOLS_REF: "main-kernel-2026"
       IN_LTO: ${{ inputs.ltoMode }}
       IN_BBR: ${{ inputs.bbrVersion }}
-      IN_WESTWOOD: ${{ inputs.useWestwood }}
-      IN_BBG: ${{ inputs.useBbg }}
+      IN_WESTWOOD: "tersedia"
+      IN_BBG: "yes"
       IN_OPT: ${{ inputs.optimizationLevel }}
       ROOT_TYPE: ${{ inputs.rootType }}
       KSU_REPO: ${{ needs.plan.outputs.ksu_repo }}
@@ -821,18 +747,6 @@ jobs:
           sed -i '/ERROR: Expected AOSP Android clang/{n;s/exit 1/echo "lanjut dengan Clang pilihan"/}' "$S"
           grep -A1 'Expected AOSP Android clang' "$S" | grep -q 'lanjut dengan' || { echo "[ERROR] Pengecekan Clang di script berubah"; exit 1; }
 
-      - name: "🔧 Siapkan kernel-build-tools pilihan"
-        if: ${{ inputs.buildToolsRepo != 'https://android.googlesource.com/kernel/prebuilts/build-tools' || inputs.buildToolsRef != 'main-kernel-2026' }}
-        run: |
-          set -euo pipefail
-          D="$RUNNER_TEMP/kbt-alt"
-          git clone -q --depth=1 ${TOOLS_REF:+--branch "$TOOLS_REF"} "$TOOLS_REPO" "$D"
-          B="$D/linux_musl-x86/bin"; [ -d "$B" ] || B="$D/linux-x86/bin"
-          for t in pahole mkfs.erofs fsck.erofs; do
-            [ -x "$B/$t" ] || { echo "[ERROR] $t tidak ada di kernel-build-tools pilihan"; exit 1; }
-          done
-          echo "KBT_ALT=$B" >> "$GITHUB_ENV"
-
       - uses: actions/download-artifact@v4
         with:
           name: out-gki-${{ matrix.variant }}
@@ -848,8 +762,6 @@ jobs:
           grep -n '^KV=' "$S"
 
       - name: "🏷️ Label root + device check"
-        env:
-          DEVCHECK: ${{ inputs.deviceCheck }}
         run: |
           set -euo pipefail
           CI=ws/kernel_platform/ci
@@ -857,7 +769,6 @@ jobs:
           echo "ROOT_LABEL=$L" >> "$GITHUB_ENV"
           sed -i 's|^case "\$VARIANT" in sukisu) VL=.*|case "$VARIANT" in bakasu) VL="$ROOT_LABEL" ;; *) VL="NoKSU" ;; esac|' "$CI/scripts/build_sapphire_ci.sh"
           grep -q 'VL="$ROOT_LABEL"' "$CI/scripts/build_sapphire_ci.sh" || echo "::warning::Label zip bawaan tidak bisa diganti"
-          [ "$DEVCHECK" = "yes" ] || sed -i 's/^do\.devicecheck=1/do.devicecheck=0/' "$CI/sapphire/anykernel.sh"
 
       - name: "🔨 Build modul vendor + zip AnyKernel3"
         env:
@@ -875,8 +786,7 @@ jobs:
           export MAKE43_BIN="$PWD/prebuilts/make43/bin"
           bash ws/kernel_platform/ci/scripts/build_sapphire_ci.sh
 
-      - name: "📦 Zip VING: nama + kredit + SHA256"
-        if: ${{ inputs.repackZip == 'yes' }}
+      - name: "📦 Paket VING: nama + kredit + tampilan flash"
         run: |
           set -euo pipefail
           OUT=ws/kernel_platform/out-release
@@ -895,7 +805,6 @@ jobs:
           [ "$IN_BBR" = "bbr" ] && TCP="_BBR"
           [ "$IN_WESTWOOD" = "no" ] || TCP="${TCP}_WW"
           COMMIT=$(git -C ws rev-parse --short=7 HEAD)
-          NEW="${KNAME}-Kernel_6.18_${ROOT}${TCP}_${IN_LTO}_${COMMIT}_$(date -u +%Y%m%d-%H%M).zip"
 
           {
             echo "${KNAME} Kernel 6.18 - Redmi Note 13 4G (sapphire, sapphiren)"
@@ -912,24 +821,45 @@ jobs:
             echo "License: GPLv2"
           } > "$RUNNER_TEMP/CREDITS.txt"
 
-          cp "$Z" "$OUT/$NEW"
-          zip -qj "$OUT/$NEW" "$RUNNER_TEMP/CREDITS.txt"
-          rm -f "$Z" "$OUT/SHA256SUMS"
-          ( cd "$OUT" && sha256sum "$NEW" | tee "$NEW.sha256" )
-          echo "ZIP_NAME=$NEW" >> "$GITHUB_ENV"
+          case "$ROOT" in NoKSU) SUF="NoKSU"; RL="" ;; KernelSU-Next) SUF="KSU_KSUNext"; RL="KSUNext" ;; *) SUF="KSU_${ROOT}"; RL="$ROOT" ;; esac
+          NEW="${KNAME}-Kernel-6.18_FirstKernel_${SUF}_$(TZ=Asia/Jakarta date +%Y-%m-%d)"
+          PACK="$PWD/pack/$NEW"
+          mkdir -p "$PACK"
+          unzip -q "$Z" -d "$PACK"
+          cp "$RUNNER_TEMP/CREDITS.txt" "$PACK/"
+          (
+          cd "$PACK"
+          # Layar akhir flash gaya VING 5.15 (hanya teks installer, Image/modul tidak diubah)
+          N=$(printf '%s' "$KNAME" | tr -d '"$`\\')
+          IMGF=Image; [ -f "$IMGF" ] || IMGF=boot-files/Image
+          VER=$(grep -a -m1 -oE 'Linux version [0-9]+\.[0-9]+\.[0-9]+' "$IMGF" 2>/dev/null | head -n1 | awk '{print $3}' || true)
+          L="=============================="
+          for t in " " "$L" "  $N KERNEL 6.18" "$L" " Device : sapphire" " Versi  : ${VER:-6.18}" " Root   : ${RL:-Tanpa root}" " SUSFS  : Tidak" "------------------------------" " Source  : FirstKernel (Angelpro09xd)" " Builder : HiiHuu" " Flasher : osm0sis (AnyKernel3)" " Kredit lengkap: CREDITS.txt" "$L"; do
+            printf 'ui_print "%s"\n' "$t"
+          done > "$RUNNER_TEMP/banner.sh"
+          sed -i "s|^kernel\.string=.*|kernel.string=$N Kernel 6.18|" anykernel.sh
+          if grep -q '^ui_print "- FirstKernel .* installed' anykernel.sh; then
+            awk 'NR==FNR{b=b $0 ORS; next} /^ui_print "- FirstKernel .* installed/{printf "%s", b; print "ui_print \"- Selesai. Reboot to system.\""; next} {print}' "$RUNNER_TEMP/banner.sh" anykernel.sh > "$RUNNER_TEMP/ak.tmp"
+            cat "$RUNNER_TEMP/ak.tmp" > anykernel.sh
+          else
+            echo "::warning::Baris penutup installer tidak ditemukan, tampilan akhir tidak diganti"
+          fi
+          sh -n anykernel.sh
+          )
+          rm -f "$Z"
+          echo "UP_NAME=$NEW" >> "$GITHUB_ENV"
+          echo "UP_PATH=$PACK" >> "$GITHUB_ENV"
           {
             echo "### 📦 Hasil (${VARIANT})"
-            echo "- Zip: \`${NEW}\`"
-            echo "- SHA256: \`$(cut -d' ' -f1 "$OUT/$NEW.sha256")\`"
+            echo "- File: \`${NEW}.zip\`"
             echo "- Source: \`${COMMIT}\` | LTO: ${IN_LTO}"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: VING-6.18-${{ matrix.variant }}-sapphire
-          path: |
-            ws/kernel_platform/out-release/*.zip
-            ws/kernel_platform/out-release/*.sha256
+          name: ${{ env.UP_NAME || format('VING-6.18-{0}-sapphire', matrix.variant) }}
+          path: ${{ env.UP_PATH || 'ws/kernel_platform/out-release/*.zip' }}
+          include-hidden-files: true
           retention-days: 30
 
       - name: "📤 Upload log (jika gagal)"
@@ -940,3 +870,80 @@ jobs:
           path: ws/kernel_platform/logs/*.log
           retention-days: 3
           if-no-files-found: ignore
+
+  gabung:
+    name: "📦 Gabung KSU + NoKSU (menu saat flash)"
+    needs: [plan, gki, modules]
+    if: ${{ inputs.variant == 'both' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: "📥 Download kedua varian"
+        uses: actions/download-artifact@v7
+        with:
+          pattern: "*_FirstKernel_*"
+          path: parts
+
+      - name: "🧩 Gabung + menu tombol volume"
+        run: |
+          set -euo pipefail
+          pick() { ls -d parts/$1 | head -n1; }
+          N=$(pick '*_FirstKernel_NoKSU_*'); K=$(pick '*_FirstKernel_KSU_*')
+          NAME=$(basename "$K" | sed 's/_FirstKernel_KSU_/_FirstKernel_KSU+NoKSU_/')
+          OUT="$PWD/merged/$NAME"
+          mkdir -p "$OUT"; cp -a "$N/." "$OUT/"
+          # installer kedua varian harus sama, kecuali baris Root
+          diff <(grep -v '^ui_print " Root ' "$N/anykernel.sh") <(grep -v '^ui_print " Root ' "$K/anykernel.sh") \
+            || { echo "[ERROR] anykernel.sh kedua varian berbeda, tidak digabung"; exit 1; }
+          [ "$( (cd "$N" && find . -type f | sort) )" = "$( (cd "$K" && find . -type f | sort) )" ] \
+            || { echo "[ERROR] Daftar file kedua varian berbeda, tidak digabung"; exit 1; }
+          # file yang isinya beda disimpan dua: .ving-noksu dan .ving-ksu
+          (cd "$N" && find . -type f ! -name anykernel.sh ! -name CREDITS.txt) | while read -r f; do
+            cmp -s "$N/$f" "$K/$f" && continue
+            mv "$OUT/$f" "$OUT/$f.ving-noksu"; cp "$K/$f" "$OUT/$f.ving-ksu"; echo "beda: $f"
+          done
+          [ -f "$OUT/Image.ving-ksu" ] || { echo "[ERROR] Image kedua varian sama atau tidak ada"; exit 1; }
+          cp "$K/CREDITS.txt" "$OUT/CREDITS.txt"
+          cat > "$OUT/choose_kernel.sh" << 'EOS'
+          ask_key() {
+            KEY=""
+            while [ -z "$KEY" ]; do
+              case "$(getevent -qlc 1 2>/dev/null)" in
+                *KEY_VOLUMEUP*DOWN*) KEY=up ;;
+                *KEY_VOLUMEDOWN*DOWN*) KEY=down ;;
+                *) sleep 0.1 ;;
+              esac
+            done
+          }
+          ui_print " "
+          ui_print "Pilih varian:"
+          ui_print "  VOL + : Without KSU"
+          ui_print "  VOL - : KSU"
+          ask_key
+          if [ "$KEY" = "up" ]; then VING_VAR=noksu; OTHER=ksu; else VING_VAR=ksu; OTHER=noksu; fi
+          ui_print "- Varian: $VING_VAR"
+          for f in $(find "$AKHOME" -type f -name "*.ving-$VING_VAR"); do
+            mv -f "$f" "${f%.ving-$VING_VAR}" || abort "Gagal menyiapkan $f"
+          done
+          find "$AKHOME" -type f -name "*.ving-$OTHER" -exec rm -f {} +
+          EOS
+          # menu dipasang sebelum pre-flight; baris Root mengikuti pilihan
+          ROOT_N=$(grep '^ui_print " Root ' "$N/anykernel.sh")
+          ROOT_K=$(grep '^ui_print " Root ' "$K/anykernel.sh")
+          RN="$ROOT_N" RK="$ROOT_K" awk '
+            /^ui_print "- Running pre-flight checks/ { print ". $AKHOME/choose_kernel.sh"; m=1 }
+            /^ui_print " Root / { print "if [ \"$VING_VAR\" = ksu ]; then"; print ENVIRON["RK"]; print "else"; print ENVIRON["RN"]; print "fi"; r=1; next }
+            { print }
+            END { if (!m || !r) exit 1 }
+          ' "$N/anykernel.sh" > "$OUT/anykernel.sh" || { echo "[ERROR] Struktur anykernel.sh berubah, menu tidak bisa dipasang"; exit 1; }
+          sh -n "$OUT/anykernel.sh"; sh -n "$OUT/choose_kernel.sh"
+          echo "UP_NAME=$NAME" >> "$GITHUB_ENV"
+          echo "UP_PATH=$OUT" >> "$GITHUB_ENV"
+
+      - name: "📤 Upload ZIP gabungan"
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.UP_NAME }}
+          path: ${{ env.UP_PATH }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
