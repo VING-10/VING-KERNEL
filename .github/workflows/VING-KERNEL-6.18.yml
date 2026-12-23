@@ -339,7 +339,7 @@ jobs:
       BBR3_SHA: ${{ needs.plan.outputs.bbr3_sha }}
       VARIANT: ${{ matrix.variant }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: ${{ inputs.repo }}
           ref: ${{ inputs.repoBranch }}
@@ -569,7 +569,7 @@ jobs:
           echo "$LINE" | grep -qi 'dirty' && echo "::warning::String kernel mengandung 'dirty'"
           exit "$BAD"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: out-gki-${{ matrix.variant }}
           path: out-gki.tar.zst
@@ -577,7 +577,7 @@ jobs:
 
       - name: "📤 Upload log (jika gagal)"
         if: ${{ failure() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: log-gki-${{ matrix.variant }}
           path: |
@@ -618,7 +618,7 @@ jobs:
       BBR3_SHA: ${{ needs.plan.outputs.bbr3_sha }}
       VARIANT: ${{ matrix.variant }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: ${{ inputs.repo }}
           ref: ${{ inputs.repoBranch }}
@@ -727,7 +727,7 @@ jobs:
           sed -i '/ERROR: Expected AOSP Android clang/{n;s/exit 1/echo "lanjut dengan Clang pilihan"/}' "$S"
           grep -A1 'Expected AOSP Android clang' "$S" | grep -q 'lanjut dengan' || { echo "[ERROR] Pengecekan Clang di script berubah"; exit 1; }
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: out-gki-${{ matrix.variant }}
 
@@ -861,7 +861,7 @@ jobs:
             echo "- Source: \`${COMMIT}\` | LTO: ${IN_LTO}"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ env.UP_NAME || format('VING-6.18-{0}-sapphire', matrix.variant) }}
           path: ${{ env.UP_PATH || 'ws/kernel_platform/out-release/*.zip' }}
@@ -870,7 +870,7 @@ jobs:
 
       - name: "📤 Upload log (jika gagal)"
         if: ${{ failure() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: log-modules-${{ matrix.variant }}
           path: ws/kernel_platform/logs/*.log
@@ -884,7 +884,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: "📥 Download kedua varian"
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           pattern: "*_FirstKernel_*"
           path: parts
