@@ -56,16 +56,6 @@ on:
         required: true
         type: string
         default: "VING"
-      ksuRepo:
-        description: "Repo root (kosong = bawaan: ksunext rifsxd/KernelSU-Next | bakasu Baka-SU/BakaSU | finasu LyraVoid/FinaSU)"
-        required: false
-        type: string
-        default: ""
-      ksuRef:
-        description: "Branch/tag/commit root (kosong = bawaan: ksunext next | bakasu main | finasu rilis stabil terbaru)"
-        required: false
-        type: string
-        default: ""
       clangProvider:
         description: "Sumber Clang (bawaan: AOSP terbaru; r584948c = versi lama yang dipakai source)"
         required: true
@@ -77,22 +67,6 @@ on:
         required: false
         type: string
         default: "main"
-      buildToolsRepo:
-        description: "Repo kernel-build-tools (berisi linux_musl-x86/bin)"
-        required: false
-        type: string
-        default: "https://android.googlesource.com/kernel/prebuilts/build-tools"
-      buildToolsRef:
-        description: "Branch/tag kernel-build-tools (bawaan source: main-kernel-2026)"
-        required: false
-        type: string
-        default: "main-kernel-2026"
-      useBbg:
-        description: "Baseband-guard (BBG): LSM pelindung partisi baseband/boot"
-        required: true
-        type: choice
-        default: "yes"
-        options: ["yes", "no"]
       tickRate:
         description: "Kernel tick rate (Hz). default = bawaan tree (250Hz)"
         required: false
@@ -117,18 +91,6 @@ on:
         type: choice
         default: "bbr3"
         options: ["bbr3", "bbr", "no"]
-      useWestwood:
-        description: "TCP Westwood+: no | tersedia | default"
-        required: false
-        type: choice
-        default: "tersedia"
-        options: ["no", "tersedia", "default"]
-      extraConfig:
-        description: "Config tambahan: LZ4 zram, MGLRU, wakelocks, WQ power efficient, OverlayFS, KALLSYMS_ALL"
-        required: false
-        type: choice
-        default: "yes"
-        options: ["yes", "no"]
       useNomount:
         description: "NoMount di varian ksu - EKSPERIMENTAL, versi modul harus sama dengan driver"
         required: false
@@ -167,15 +129,15 @@ jobs:
           IN_VARIANT: ${{ inputs.variant }}
           IN_NAME: ${{ inputs.kernelName }}
           IN_ROOT: ${{ inputs.rootType }}
-          IN_KSU_REPO: ${{ inputs.ksuRepo }}
-          IN_KSU_REF: ${{ inputs.ksuRef }}
+          IN_KSU_REPO: ""
+          IN_KSU_REF: ""
           IN_NOMOUNT: ${{ inputs.useNomount }}
           IN_BBR: ${{ inputs.bbrVersion }}
           IN_REPO: ${{ inputs.repo }}
           IN_BRANCH: ${{ inputs.repoBranch }}
           IN_LTO: ${{ inputs.ltoMode }}
           IN_TICK: ${{ inputs.tickRate }}
-          IN_WESTWOOD: ${{ inputs.useWestwood }}
+          IN_WESTWOOD: "tersedia"
         run: |
           set -uo pipefail
           fail() { echo "[ERROR] $1"; exit 1; }
@@ -381,14 +343,14 @@ jobs:
     env:
       KNAME: ${{ needs.plan.outputs.kernel_name }}
       SUFFIX: ${{ needs.plan.outputs.suffix }}
-      IN_EXTRA: ${{ inputs.extraConfig }}
-      TOOLS_REPO: ${{ inputs.buildToolsRepo }}
-      TOOLS_REF: ${{ inputs.buildToolsRef }}
+      IN_EXTRA: "yes"
+      TOOLS_REPO: "https://android.googlesource.com/kernel/prebuilts/build-tools"
+      TOOLS_REF: "main-kernel-2026"
       IN_LTO: ${{ inputs.ltoMode }}
       IN_TICK: ${{ inputs.tickRate }}
       IN_BBR: ${{ inputs.bbrVersion }}
-      IN_WESTWOOD: ${{ inputs.useWestwood }}
-      IN_BBG: ${{ inputs.useBbg }}
+      IN_WESTWOOD: "tersedia"
+      IN_BBG: "yes"
       IN_OPT: ${{ inputs.optimizationLevel }}
       ROOT_TYPE: ${{ inputs.rootType }}
       KSU_REPO: ${{ needs.plan.outputs.ksu_repo }}
@@ -518,18 +480,6 @@ jobs:
           S=ws/kernel_platform/ci/scripts/build_all_ci.sh
           sed -i '/ERROR: Expected AOSP Android clang/{n;s/exit 1/echo "lanjut dengan Clang pilihan"/}' "$S"
           grep -A1 'Expected AOSP Android clang' "$S" | grep -q 'lanjut dengan' || { echo "[ERROR] Pengecekan Clang di script berubah"; exit 1; }
-
-      - name: "🔧 Siapkan kernel-build-tools pilihan"
-        if: ${{ inputs.buildToolsRepo != 'https://android.googlesource.com/kernel/prebuilts/build-tools' || inputs.buildToolsRef != 'main-kernel-2026' }}
-        run: |
-          set -euo pipefail
-          D="$RUNNER_TEMP/kbt-alt"
-          git clone -q --depth=1 ${TOOLS_REF:+--branch "$TOOLS_REF"} "$TOOLS_REPO" "$D"
-          B="$D/linux_musl-x86/bin"; [ -d "$B" ] || B="$D/linux-x86/bin"
-          for t in pahole mkfs.erofs fsck.erofs; do
-            [ -x "$B/$t" ] || { echo "[ERROR] $t tidak ada di kernel-build-tools pilihan"; exit 1; }
-          done
-          echo "KBT_ALT=$B" >> "$GITHUB_ENV"
 
       - name: "🧰 Susun opsi config"
         run: |
@@ -670,13 +620,13 @@ jobs:
     env:
       KNAME: ${{ needs.plan.outputs.kernel_name }}
       SUFFIX: ${{ needs.plan.outputs.suffix }}
-      IN_EXTRA: ${{ inputs.extraConfig }}
-      TOOLS_REPO: ${{ inputs.buildToolsRepo }}
-      TOOLS_REF: ${{ inputs.buildToolsRef }}
+      IN_EXTRA: "yes"
+      TOOLS_REPO: "https://android.googlesource.com/kernel/prebuilts/build-tools"
+      TOOLS_REF: "main-kernel-2026"
       IN_LTO: ${{ inputs.ltoMode }}
       IN_BBR: ${{ inputs.bbrVersion }}
-      IN_WESTWOOD: ${{ inputs.useWestwood }}
-      IN_BBG: ${{ inputs.useBbg }}
+      IN_WESTWOOD: "tersedia"
+      IN_BBG: "yes"
       IN_OPT: ${{ inputs.optimizationLevel }}
       ROOT_TYPE: ${{ inputs.rootType }}
       KSU_REPO: ${{ needs.plan.outputs.ksu_repo }}
@@ -796,18 +746,6 @@ jobs:
           S=ws/kernel_platform/ci/scripts/build_all_ci.sh
           sed -i '/ERROR: Expected AOSP Android clang/{n;s/exit 1/echo "lanjut dengan Clang pilihan"/}' "$S"
           grep -A1 'Expected AOSP Android clang' "$S" | grep -q 'lanjut dengan' || { echo "[ERROR] Pengecekan Clang di script berubah"; exit 1; }
-
-      - name: "🔧 Siapkan kernel-build-tools pilihan"
-        if: ${{ inputs.buildToolsRepo != 'https://android.googlesource.com/kernel/prebuilts/build-tools' || inputs.buildToolsRef != 'main-kernel-2026' }}
-        run: |
-          set -euo pipefail
-          D="$RUNNER_TEMP/kbt-alt"
-          git clone -q --depth=1 ${TOOLS_REF:+--branch "$TOOLS_REF"} "$TOOLS_REPO" "$D"
-          B="$D/linux_musl-x86/bin"; [ -d "$B" ] || B="$D/linux-x86/bin"
-          for t in pahole mkfs.erofs fsck.erofs; do
-            [ -x "$B/$t" ] || { echo "[ERROR] $t tidak ada di kernel-build-tools pilihan"; exit 1; }
-          done
-          echo "KBT_ALT=$B" >> "$GITHUB_ENV"
 
       - uses: actions/download-artifact@v4
         with:
