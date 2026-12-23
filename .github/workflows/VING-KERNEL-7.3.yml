@@ -1,27 +1,3 @@
-# =====================================================================
-# VING KERNEL BUILDER 7.3 - Redmi Note 13 4G (sapphire/sapphiren)
-#
-#  Source : Angelpro09xd/FirstKernel-4-Sapphire (branch FirstKernel-7.3)
-#  VARIAN :
-#   noksu = tanpa root (uji dulu)
-#   ksu   = pakai root pilihan rootType (ksunext | bakasu | finasu)
-#   both  = noksu + ksu
-#
-#  Fitur (urutan dan gaya sama dengan VING KERNEL BUILDER 5.15):
-#   - pilihan LTO thin | full, swap menyesuaikan, verifikasi LTO di .config
-#   - validasi kernelName, ringkasan konfigurasi
-#   - config tambahan (LZ4 zram, MGLRU, wakelocks, WQ, OverlayFS, dll)
-#   - pilihan root KernelSU-Next / BakaSU / FinaSU
-#   - BBRv3 (CachyOS 7.3/bbr3), TCP Westwood+
-#   - BBG, tick rate, optimasi compiler
-#   - NoMount (opsional, eksperimental)
-#   - identitas kernel (build user/host, localversion bersih opsional)
-#   - device check di installer, verifikasi Image + SHA256 zip
-#
-#  TIDAK dibawa (belum ada dukungan untuk kernel 7.x):
-#   - SUSFS  : patch resmi susfs4ksu baru sampai GKI android16-6.12
-#   - Governor reflex/vorpal: shim-nya khusus 5.10/5.15
-# =====================================================================
 name: "VING-KERNEL-BUILDER-7.3"
 
 on:
@@ -47,7 +23,7 @@ on:
           - "ksu"
           - "both"
       rootType:
-        description: "Root untuk varian ksu: ksunext (teruji) | bakasu | finasu (eksperimental)"
+        description: "Root untuk varian ksu: ksunext (teruji) | bakasu | finasu | sukisu-nova (eksperimental, tanpa KPM di 7.3)"
         required: true
         type: choice
         default: "ksunext"
@@ -55,6 +31,7 @@ on:
           - "ksunext"
           - "bakasu"
           - "finasu"
+          - "sukisu-nova"
       kernelName:
         description: "Nama kernel (dipakai di nama zip dan installer)"
         required: true
@@ -531,6 +508,11 @@ jobs:
               KSU_REPO="${IN_KSU_REPO:-LyraVoid/FinaSU}"
               KSU_REF="${IN_KSU_REF:-auto}"
               ;;
+            sukisu-nova)
+              NAME="SukiSU Nova"; DIR="SukiSU"
+              KSU_REPO="${IN_KSU_REPO:-SukiSU-Nova/SukiSU-Nova}"
+              KSU_REF="${IN_KSU_REF:-main}"
+              ;;
             *)
               NAME="KernelSU-Next"; DIR="KernelSU-Next"
               KSU_REPO="${IN_KSU_REPO:-rifsxd/KernelSU-Next}"
@@ -550,6 +532,7 @@ jobs:
           fi
 
           rm -rf "$DIR"
+          git config --global url."https://codeberg.org/shirkneko/SukiSU.git".insteadOf "https://github.com/SukiSU-Nova/SukiSU-Nova"
           git clone "https://github.com/${KSU_REPO}" "$DIR" || { echo "[ERROR] Gagal clone https://github.com/${KSU_REPO}"; exit 1; }
           if ! { git -C "$DIR" checkout --detach "origin/$KSU_REF" 2>/dev/null \
               || git -C "$DIR" checkout --detach "$KSU_REF" 2>/dev/null; }; then
@@ -592,6 +575,11 @@ jobs:
               patch -p1 --forward < "$HOOK_PATCH"
               HOOK_APPLIED=yes
             fi
+          elif [ "$ROOT_TYPE" = "sukisu-nova" ]; then
+            # SukiSU Nova memakai hook sendiri, patch hook-up repo tidak dipakai
+            ln -sfn "../${DIR}/kernel" drivers/kernelsu
+            grep -q 'kernelsu' drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
+            grep -q 'kernelsu' drivers/Kconfig  || sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
           else
             # ---- jalur BakaSU / FinaSU: pasang hook manual dari repo dulu, baru tautkan driver ----
             if [ -f "$HOOK_PATCH" ]; then
@@ -627,6 +615,9 @@ jobs:
           printf '%s\n' CONFIG_KSU=y "# CONFIG_KSU_DEBUG is not set" CONFIG_OVERLAY_FS=y \
             CONFIG_KPROBES=y CONFIG_HAVE_KPROBES=y CONFIG_KPROBE_EVENTS=y CONFIG_KALLSYMS=y CONFIG_MODULES=y >> "$DEFCONFIG_PATH"
 
+          if [ "$ROOT_TYPE" = "sukisu-nova" ]; then
+            printf '%s\n' CONFIG_KALLSYMS_ALL=y >> "$DEFCONFIG_PATH"
+          fi
           if [ "$ROOT_TYPE" = "bakasu" ]; then
             echo "CONFIG_KSU_TRACEPOINT_HOOK=y" >> "$DEFCONFIG_PATH"
             echo "[OK] BakaSU: hook tracepoint (GKI 2.0, tanpa patch source)"
@@ -979,6 +970,9 @@ jobs:
           [ -n "$CFGS" ] || { echo "[ERROR] .config tidak ditemukan"; exit 1; }
           echo "$CFGS" | xargs grep -l '^CONFIG_KSU=y' >/dev/null 2>&1 || { echo "[ERROR] CONFIG_KSU=y tidak aktif (lihat step Diagnosa root)"; exit 1; }
           echo "[OK] CONFIG_KSU=y aktif (${ROOT_TYPE})"
+          if [ "$ROOT_TYPE" = "sukisu-nova" ]; then
+            echo "[INFO] KPM dilewati: KernelPatch belum mendukung Linux 7.x"
+          fi
           echo "$CFGS" | xargs grep -h '^CONFIG_KSU' | sort -u || true
 
       - name: "🔎 Cek TCP & fitur tambahan"
@@ -1089,6 +1083,7 @@ jobs:
             case "$ROOT_TYPE" in
               bakasu) ROOT_LABEL="BakaSU" ;;
               finasu) ROOT_LABEL="FinaSU" ;;
+              sukisu-nova) ROOT_LABEL="SukiSU-Nova" ;;
               *)      ROOT_LABEL="KSU-Next" ;;
             esac
           else
@@ -1150,6 +1145,7 @@ jobs:
               case "$ROOT_TYPE" in
                 bakasu) echo "- Baka-SU: BakaSU (root)" ;;
                 finasu) echo "- LyraVoid: FinaSU (root)" ;;
+                sukisu-nova) echo "- ShirkNeko: SukiSU Nova (root); tiann: KernelSU" ;;
                 *)      echo "- rifsxd: KernelSU-Next (root)" ;;
               esac
             fi
