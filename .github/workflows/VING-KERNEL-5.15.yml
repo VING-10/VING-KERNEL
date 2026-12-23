@@ -27,11 +27,6 @@ on:
         required: false
         type: string
         default: ""
-      kernelDevice:
-        description: "Device (used for defconfig)"
-        required: true
-        type: string
-        default: "gki"
       kernelName:
         description: "Nama kernel (dipakai di versi kernel, installer, dan nama zip) contoh: VING"
         required: true
@@ -137,7 +132,7 @@ jobs:
         source: ${{ fromJSON(github.event.inputs.kernelSource == 'both-GKI+CLO(GKICA)' && '["google","clo"]' || github.event.inputs.kernelSource == 'clo-(GKICA)' && '["clo"]' || github.event.inputs.kernelSource == 'both-GKI+CLO(PURE)' && '["google","clo-pure"]' || github.event.inputs.kernelSource == 'clo-(PURE)' && '["clo-pure"]' || github.event.inputs.kernelSource == 'google-(GKI)' && '["google"]' || format('["{0}"]', github.event.inputs.kernelSource)) }}
         variant: ${{ fromJSON(github.event.inputs.buildKSU == 'both' && '["noksu","ksu"]' || (github.event.inputs.buildKSU == 'ksu' && '["ksu"]' || '["noksu"]')) }}
     env:
-      kernelDir: common_${{ github.event.inputs.kernelDevice }}
+      kernelDir: common_${{ github.event.inputs.kernelDevice || 'gki' }}
       kernelName: common
       WORK_DIR: ${{ github.workspace }}
       SRC_URL: ${{ (matrix.source == 'google' && 'https://android.googlesource.com/kernel/common') || (matrix.source == 'clo' && 'https://github.com/Codename-riho/Kernel_builder') || (matrix.source == 'clo-pure' && 'https://git.codelinaro.org/clo/la/kernel/msm-5.15.git') || (matrix.source == 'saroj' && 'https://github.com/saroj-nokia/kernel_xiaomi_sapphire') || (matrix.source == 'angel' && 'https://github.com/The-Angel-Place-Sapphire/kernel_xiaomi_sapphire') || github.event.inputs.kernelSourceURL }}
@@ -280,7 +275,7 @@ jobs:
       - name: "🔎 Detect defconfig"
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}/arch/arm64/configs
         run: |
-          DEV="${{ github.event.inputs.kernelDevice }}"
+          DEV="${{ github.event.inputs.kernelDevice || 'gki' }}"
           F=$(find . -type f -iname "${DEV}_defconfig" | head -n1)
           [ -z "$F" ] && F=$(find . -type f -iname "*${DEV}*defconfig" | head -n1)
           if [ -z "$F" ]; then
