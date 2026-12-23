@@ -1477,6 +1477,24 @@ jobs:
             fi
           fi
 
+      - name: "🩹 Patch KPM (SukiSU Nova)"
+        if: ${{ matrix.variant == 'ksu' && github.event.inputs.rootType == 'sukisu-nova' }}
+        working-directory: ${{ env.WORK_DIR }}
+        run: |
+          set -euo pipefail
+          URL="https://github.com/SukiSU-Nova/SukiSU_KernelPatch_patch/releases/download/0.14.0"
+          D="$RUNNER_TEMP/kp"; mkdir -p "$D"
+          for f in kptools-linux kpimg; do curl -fsSL --retry 3 -o "$D/$f" "$URL/$f"; done
+          printf '%s  %s\n' \
+            a6b912ca964d35427d7fbcd87273abac604970e9746fa0613362be971f07259d "$D/kptools-linux" \
+            ab020f31ca1c058603917e46d8a6691fbce0dd5cdc135a9cd8dc780e89472716 "$D/kpimg" | sha256sum -c -
+          chmod +x "$D/kptools-linux"
+          "$D/kptools-linux" -p -i out/dist/Image -k "$D/kpimg" -o "$D/Image.kpm"
+          OLD=$(stat -c%s out/dist/Image); NEW=$(stat -c%s "$D/Image.kpm")
+          [ "$NEW" -ge $((OLD + $(stat -c%s "$D/kpimg"))) ] || { echo "[ERROR] kpimg tidak tertanam di Image"; exit 1; }
+          mv -f "$D/Image.kpm" out/dist/Image
+          echo "[OK] KPM dipatch: $OLD -> $NEW byte"
+
       - name: "📁 Kumpulkan hasil"
         working-directory: ${{ env.WORK_DIR }}
         run: |
