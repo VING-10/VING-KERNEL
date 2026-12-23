@@ -962,6 +962,7 @@ jobs:
           done
           grep -E '^#define SUSFS_VERSION' include/linux/susfs.h || true
           echo "SUSFS_ON=yes" >> "$GITHUB_ENV"
+          echo "SUSFS_PICKED=$PICKED" >> "$GITHUB_ENV"
           {
             echo "### 🧬 SUSFS"
             echo "- Commit: \`$SUSFS_HASH\` (pershoot: $PICKED)"
@@ -1422,7 +1423,7 @@ jobs:
           mkdir -p pkg
           cp out/dist/Image pkg/Image
           EXPECT=$(prebuilts/clang/host/linux-x86/clang-r450784e/bin/clang --version | grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+')
-          printf 'KSU_HASH=%s\nKSU_TAG=%s\nSUSFS=%s\nCLANG_CREDIT_LABEL="%s"\nCLANG_CREDIT_DETAIL="%s"\nCLANG_EXPECT="%s"\nBBR3=%s\nNOMOUNT=%s\nSRC_VERSION=%s\nSRC_URL=%s\nSRC_BRANCH=%s\n' "${KSU_HASH:-}" "${KSU_TAG:-}" "${SUSFS_ON:-no}" "${CLANG_CREDIT_LABEL:-}" "${CLANG_CREDIT_DETAIL:-}" "$EXPECT" "${BBR3_ON:-no}" "${NOMOUNT_ON:-no}" "${SRC_VERSION:-}" "${SRC_URL:-}" "${SRC_BRANCH:-}" > pkg/info.env
+          printf 'KSU_HASH=%s\nKSU_TAG=%s\nSUSFS=%s\nCLANG_CREDIT_LABEL="%s"\nCLANG_CREDIT_DETAIL="%s"\nCLANG_EXPECT="%s"\nBBR3=%s\nNOMOUNT=%s\nSRC_VERSION=%s\nSRC_URL=%s\nSRC_BRANCH=%s\nPICKED=%s\n' "${KSU_HASH:-}" "${KSU_TAG:-}" "${SUSFS_ON:-no}" "${CLANG_CREDIT_LABEL:-}" "${CLANG_CREDIT_DETAIL:-}" "$EXPECT" "${BBR3_ON:-no}" "${NOMOUNT_ON:-no}" "${SRC_VERSION:-}" "${SRC_URL:-}" "${SRC_BRANCH:-}" "${SUSFS_PICKED:-no}" > pkg/info.env
 
       - name: "📤 Upload Image"
         uses: actions/upload-artifact@v6
@@ -1472,7 +1473,7 @@ jobs:
           git -C AnyKernel3 fetch -q --depth=1 https://github.com/topnotchfreaks/AnyKernel3 5f8f5be2b1ccd281b0b2d16166130933f3b696cb
           git -C AnyKernel3 checkout -q FETCH_HEAD
           find AnyKernel3 -type f -size +5M -not -path '*/.git/*' -print -delete
-          KSU_HASH=""; KSU_TAG=""; SUSFS="no"; BBR3="no"; NOMOUNT="no"
+          KSU_HASH=""; KSU_TAG=""; SUSFS="no"; BBR3="no"; NOMOUNT="no"; PICKED="no"
           for s in $SOURCES; do
             for v in $VARIANTS; do
               D="parts/kernel-$s-$v"
@@ -1487,6 +1488,7 @@ jobs:
                 KSU_TAG=$(val "$D/info.env" KSU_TAG)
                 SUSFS=$(val "$D/info.env" SUSFS)
                 NOMOUNT=$(val "$D/info.env" NOMOUNT)
+                [ "$(val "$D/info.env" PICKED)" = "yes" ] && PICKED="yes"
               fi
               [ "$(val "$D/info.env" BBR3)" = "yes" ] && BBR3="yes"
             done
@@ -1533,6 +1535,8 @@ jobs:
             if [ "$KEY" = "up" ]; then VAR=noksu; else VAR=ksu; fi
             ui_print "- Varian: $VAR"
           fi
+          VING_SRC=$SRC
+          VING_VAR=$VAR
           mv -f "$AKHOME/Image.$SRC.$VAR" "$AKHOME/Image" || abort "Image $SRC/$VAR tidak ditemukan"
           rm -f "$AKHOME"/Image.*.*
           EOS
@@ -1553,9 +1557,8 @@ jobs:
           LINE="$LINE" awk '/^# Kernel selection function/{print ENVIRON["LINE"]; print ""; skip=1} /^# boot install/{skip=0} !skip' "$AK" > ak.tmp
           cat ak.tmp > "$AK"; rm -f ak.tmp
           sh -n "$AK"
-          credit() { printf 'ui_print " - %s"\n' "$1" >> AnyKernel3/anykernel.sh; echo "- $1" >> AnyKernel3/CREDITS.txt; }
+          credit() { echo "- $1" >> AnyKernel3/CREDITS.txt; }
           echo "$NAME Kernel - Redmi Note 13 4G (sapphire, sapphiren)" > AnyKernel3/CREDITS.txt
-          printf 'ui_print " "\nui_print "%s Kernel"\nui_print "Credits:"\n' "$NAME" >> AnyKernel3/anykernel.sh
           SRC_LINES=""
           for s in $SOURCES; do
             I="parts/kernel-$s-${VARIANTS%% *}/info.env"
@@ -1587,10 +1590,62 @@ jobs:
           credit "showdo / vc-teahouse: Baseband-guard"
           if [ -n "$KSU_HASH" ]; then credit "$ROOT_CREDIT"; echo "Root: $ROOT_URL" >> AnyKernel3/CREDITS.txt; fi
           [ "$SUSFS" = "yes" ] && credit "simonpunk: SUSFS"
+          [ "$SUSFS" = "yes" ] && credit "WildKernels: skrip perbaikan SUSFS"
+          [ "$PICKED" = "yes" ] && credit "pershoot: tambahan SUSFS"
           [ "$NOMOUNT" = "yes" ] && credit "maxsteeel: NoMount"
           [ "$BBR3" = "yes" ] && credit "Google / WildKernels: BBRv3"
           credit "Saverio Mascolo dkk: TCP Westwood+"
           [ -n "$CLANG_CREDIT_LABEL" ] && credit "$CLANG_CREDIT_LABEL: compiler"
+          # Tampilan akhir flash; daftar kredit lengkap ada di CREDITS.txt
+          UI=AnyKernel3/anykernel.sh
+          ui() { printf 'ui_print "%s"\n' "$1" >> "$UI"; }
+          LINE_2="=============================="
+          per_source() {
+            for s in $SOURCES; do
+              I="parts/kernel-$s-${VARIANTS%% *}/info.env"
+              case "$s" in
+                google) LABEL="Google (GKI)" ;;
+                clo) LABEL="GKICA (Codename-riho)" ;;
+                saroj|angel) LABEL="Angel (sapphire)" ;;
+                *) LABEL="Custom" ;;
+              esac
+              if [ "$ASK_SRC" = 1 ]; then echo "if [ \"\$VING_SRC\" = $s ]; then" >> "$UI"; fi
+              if [ "$1" = versi ]; then ui " Versi  : $(val "$I" SRC_VERSION)"; else ui " Source  : $LABEL"; fi
+              if [ "$ASK_SRC" = 1 ]; then echo "fi" >> "$UI"; fi
+            done
+          }
+          root_info() {
+            ui " Root   : $ROOT_LABEL"
+            if [ "$SUSFS" = "yes" ]; then ui " SUSFS  : Aktif"; else ui " SUSFS  : Tidak"; fi
+          }
+          ui " "
+          ui "$LINE_2"
+          ui "  $NAME KERNEL 5.15"
+          ui "$LINE_2"
+          ui " Device : sapphire"
+          per_source versi
+          if [ "$ASK_VAR" = 1 ]; then
+            echo 'if [ "$VING_VAR" = ksu ]; then' >> "$UI"
+            root_info
+            echo 'else' >> "$UI"
+            ui " Root   : Tanpa root"
+            echo 'fi' >> "$UI"
+          elif [ "$DEF_VAR" = ksu ]; then
+            root_info
+          else
+            ui " Root   : Tanpa root"
+          fi
+          ui "------------------------------"
+          per_source label
+          ui " Builder : Zepharo, topnotchfreaks"
+          if [ "$SUSFS" = "yes" ]; then
+            if [ "$ASK_VAR" = 1 ]; then echo 'if [ "$VING_VAR" = ksu ]; then' >> "$UI"; fi
+            ui " SUSFS   : simonpunk"
+            if [ "$ASK_VAR" = 1 ]; then echo 'fi' >> "$UI"; fi
+          fi
+          ui " Flasher : osm0sis (AnyKernel3)"
+          ui " Kredit lengkap: CREDITS.txt"
+          ui "$LINE_2"
           {
             echo
             printf '%s' "$SRC_LINES"
@@ -1598,6 +1653,8 @@ jobs:
             echo "Packaging: https://github.com/osm0sis/AnyKernel3"
             echo "Baseband-guard: https://github.com/vc-teahouse/Baseband-guard"
             [ "$SUSFS" = "yes" ] && echo "SUSFS: https://gitlab.com/simonpunk/susfs4ksu"
+            [ "$SUSFS" = "yes" ] && echo "Skrip SUSFS: https://github.com/WildKernels/GKI_KernelSU_SUSFS"
+            [ "$PICKED" = "yes" ] && echo "Tambahan SUSFS: https://gitlab.com/pershoot/susfs4ksu"
             [ "$NOMOUNT" = "yes" ] && echo "NoMount: https://github.com/maxsteeel/nomount"
             [ "$BBR3" = "yes" ] && echo "BBRv3: https://github.com/google/bbr (backport: https://github.com/WildKernels/kernel_patches)"
             echo "Mentor / code cleanup: https://github.com/Codename-riho"
