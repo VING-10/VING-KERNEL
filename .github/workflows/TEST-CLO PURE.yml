@@ -9,16 +9,16 @@ on:
   workflow_dispatch:
     inputs:
       kernelSource:
-        description: "Sumber: google = GKI polos | clo-(gkica) = GKI+CLO | clo-pure = CLO tanpa merge GKI | both-clo(gkica) = google+clo GKICA | both-pure = google+CLO pure (pilih saat flash) | saroj | angel | custom"
+        description: "Sumber: google = GKI polos | clo-(gkica) = GKI+CLO | clo-(pure) = CLO tanpa merge GKI | both-gki+clo(gkica) = GKI + CLO GKICA | both-gki+clo(pure) = GKI + CLO pure (pilih saat flash) | saroj | angel | custom"
         required: true
         type: choice
         default: "google"
         options:
           - "google"
           - "clo-(gkica)"
-          - "clo-pure"
-          - "both-clo(gkica)"
-          - "both-pure"
+          - "clo-(pure)"
+          - "both-gki+clo(gkica)"
+          - "both-gki+clo(pure)"
           - "saroj"
           - "angel"
           - "custom"
@@ -133,7 +133,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        source: ${{ fromJSON(github.event.inputs.kernelSource == 'both-clo(gkica)' && '["google","clo"]' || github.event.inputs.kernelSource == 'clo-(gkica)' && '["clo"]' || github.event.inputs.kernelSource == 'both-pure' && '["google","clo-pure"]' || format('["{0}"]', github.event.inputs.kernelSource)) }}
+        source: ${{ fromJSON(github.event.inputs.kernelSource == 'both-gki+clo(gkica)' && '["google","clo"]' || github.event.inputs.kernelSource == 'clo-(gkica)' && '["clo"]' || github.event.inputs.kernelSource == 'both-gki+clo(pure)' && '["google","clo-pure"]' || github.event.inputs.kernelSource == 'clo-(pure)' && '["clo-pure"]' || format('["{0}"]', github.event.inputs.kernelSource)) }}
         variant: ${{ fromJSON(github.event.inputs.buildKSU == 'both' && '["noksu","ksu"]' || (github.event.inputs.buildKSU == 'ksu' && '["ksu"]' || '["noksu"]')) }}
     env:
       kernelDir: common_${{ github.event.inputs.kernelDevice }}
@@ -1459,9 +1459,10 @@ jobs:
           ZIP_BASE=$(printf '%s' "$NAME" | LC_ALL=C tr -cd 'A-Za-z0-9._-')
           [ -n "$ZIP_BASE" ] || ZIP_BASE="Kernel"
           case "$IN_SOURCE" in
-            "both-clo(gkica)") SOURCES="google clo" ;;
+            "both-gki+clo(gkica)") SOURCES="google clo" ;;
             "clo-(gkica)") SOURCES="clo" ;;
-            both-pure) SOURCES="google clo-pure" ;;
+            "both-gki+clo(pure)") SOURCES="google clo-pure" ;;
+            "clo-(pure)") SOURCES="clo-pure" ;;
             *) SOURCES="$IN_SOURCE" ;;
           esac
           case "$IN_VARIANT" in both) VARIANTS="noksu ksu" ;; *) VARIANTS="$IN_VARIANT" ;; esac
@@ -1679,9 +1680,9 @@ jobs:
           case "$IN_SOURCE" in
             google) SRC_TAG="GKI" ;;
             "clo-(gkica)") SRC_TAG="CLO-GKICA" ;;
-            clo-pure) SRC_TAG="CLO-PURE" ;;
-            "both-clo(gkica)") SRC_TAG="GKI+CLO-GKICA" ;;
-            both-pure) SRC_TAG="GKI+CLO-PURE" ;;
+            "clo-(pure)") SRC_TAG="CLO-PURE" ;;
+            "both-gki+clo(gkica)") SRC_TAG="GKI+CLO-GKICA" ;;
+            "both-gki+clo(pure)") SRC_TAG="GKI+CLO-PURE" ;;
             saroj) SRC_TAG="SAROJ" ;;
             angel) SRC_TAG="ANGEL" ;;
             custom) SRC_TAG="CUSTOM" ;;
