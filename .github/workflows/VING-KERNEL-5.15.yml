@@ -1,4 +1,4 @@
-name: "VING KERNEL BUILDER 5.15"
+name: "SUSFS TEST"
 
 env:
   OUT_DIR: "out"
@@ -864,38 +864,66 @@ jobs:
       - name: "🧬 Apply SUSFS (inline hook, semua root)"
         if: ${{ matrix.variant == 'ksu' && github.event.inputs.useSusfs == 'yes' }}
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        env:
+          SUSFS_BRANCH: "gki-android13-5.15"
+          SUSFS_COMMIT: ""        # kosong = terbaru; isi hash untuk mengunci versi
+          PERSHOOT_PICKS: "yes"   # otomatis; hanya berlaku untuk ksunext
+          WK_REF: "21ebc274ab14b7f8bad607614ddbd6f35f136cac"
         run: |
           set -euo pipefail
-          SUSFS_BRANCH="${IN_SUSFS_BRANCH:-gki-android13-5.15}"
           SRC="$WORK_DIR/susfs4ksu"
-          rm -rf "$SRC"
-          CLONE_OPT=(--depth=1)
-          [ "$ROOT_TYPE" = "finasu" ] && CLONE_OPT=(--single-branch)
-          git clone "${CLONE_OPT[@]}" -b "$SUSFS_BRANCH" https://gitlab.com/simonpunk/susfs4ksu.git "$SRC" || {
-            echo "[ERROR] Gagal clone susfs4ksu branch '$SUSFS_BRANCH'"
-            exit 1
+          KP="$SRC/kernel_patches"
+          CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
+          STAT_CHECK='exit(!/vfs_getattr\(&path, stat, request_mask, flags\);\n\tif \(error\)\n\t\tgoto out_path;\n/)'
+          set_y() { sed -i -E "/^(# )?$1[= ]/d" "$CONFIG_FILE"; echo "$1=y" >> "$CONFIG_FILE"; }
+          wk_script() {
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/$1" "https://raw.githubusercontent.com/WildKernels/GKI_KernelSU_SUSFS/$WK_REF/.github/scripts/$1"
+            echo "$2  $RUNNER_TEMP/$1" | sha256sum -c -
           }
-          if [ "$ROOT_TYPE" = "finasu" ]; then
-            PIN=""
-            PIN_FILE="FinaSU/scripts/check-susfs-upstream.sh"
-            [ -f "$PIN_FILE" ] && PIN=$(grep -m1 'EXPECTED_COMMIT' "$PIN_FILE" | grep -oE '[0-9a-f]{40}' | head -n1 || true)
-            if [ -n "$PIN" ]; then
-              if git -C "$SRC" cat-file -e "${PIN}^{commit}" 2>/dev/null; then
-                git -C "$SRC" checkout -q "$PIN"
-                echo "[OK] susfs4ksu dipin ke commit yang divalidasi FinaSU: $PIN"
-              else
-                echo "ℹ️ Commit pin FinaSU ($PIN) tidak ada di branch '$SUSFS_BRANCH', memakai HEAD branch"
-              fi
+
+          # 1. Ambil SUSFS
+          rm -rf "$SRC"
+          git clone --single-branch -b "$SUSFS_BRANCH" https://gitlab.com/simonpunk/susfs4ksu.git "$SRC"
+          PIN="$SUSFS_COMMIT"
+          PIN_FILE="FinaSU/scripts/check-susfs-upstream.sh"
+          if [ -z "$PIN" ] && [ "$ROOT_TYPE" = "finasu" ] && [ -f "$PIN_FILE" ]; then
+            PIN=$(grep -m1 'EXPECTED_COMMIT' "$PIN_FILE" | grep -oE '[0-9a-f]{40}' | head -n1 || true)
+          fi
+          if [ -n "$PIN" ]; then
+            if git -C "$SRC" cat-file -e "${PIN}^{commit}" 2>/dev/null; then
+              git -C "$SRC" checkout -q "$PIN"
+            elif [ -n "$SUSFS_COMMIT" ]; then
+              echo "[ERROR] SUSFS_COMMIT $PIN tidak ada di $SUSFS_BRANCH"; exit 1
             else
-              echo "ℹ️ Pin SUSFS dari FinaSU tidak ditemukan, memakai HEAD branch '$SUSFS_BRANCH'"
+              echo "[WARN] Pin FinaSU tidak ada di branch, memakai HEAD"
             fi
           fi
-          KP="$SRC/kernel_patches"
+          SUSFS_HASH=$(git -C "$SRC" rev-parse HEAD)
+
+          # 2. Tambahan pershoot (opsional; kalau gagal, kembali ke SUSFS asli)
+          PICKED=no
+          if [ "$PERSHOOT_PICKS" = "yes" ] && [ "$ROOT_TYPE" = "ksunext" ]; then
+            PICKS=(c295ff24c3108934d1ed800510d62a8724ee2925 08cbf196246bfec6844beaaf89073a5b49df2895 2e6b9936e3ab100c21b76f708f1076f95112836e)
+            if git -C "$SRC" fetch -q https://gitlab.com/pershoot/susfs4ksu.git "${PICKS[@]}" \
+               && git -C "$SRC" cherry-pick -n "${PICKS[@]}"; then
+              PICKED=yes
+            else
+              echo "[WARN] Commit pershoot gagal dipasang, lanjut tanpa itu"
+              git -C "$SRC" reset -q --hard "$SUSFS_HASH"
+            fi
+          fi
+
+          # 3. Salin file dan rapikan susfs.c
           PATCH=$(ls "$KP"/50_add_susfs_in_*.patch 2>/dev/null | head -n1 || true)
-          [ -n "$PATCH" ] || { echo "[ERROR] Patch 50_add_susfs_in_* tidak ada, isi $KP:"; ls "$KP"; exit 1; }
-          echo "[OK] Patch SUSFS: $PATCH"
+          [ -n "$PATCH" ] || { echo "[ERROR] Patch 50_add_susfs_in_* tidak ada"; ls "$KP"; exit 1; }
+          cp -f "$KP"/fs/* fs/
+          cp -f "$KP"/include/linux/* include/linux/
+          wk_script susfs_guard_priority_helpers.py 1b3268dcc088f7f6c7bfc50dfdde6317c61f85e6770284f38db164d90eb4364b
+          python3 "$RUNNER_TEMP/susfs_guard_priority_helpers.py" fs/susfs.c
+
+          # 4. Pasang patch (vfs_statx versi LTS disesuaikan dulu)
           STAT_ADAPT=0
-          if perl -0ne 'exit(!/\terror = vfs_getattr\(&path, stat, request_mask, flags\);\n\tif \(error\)\n\t\tgoto out_path;\n/)' fs/stat.c; then
+          if perl -0ne "$STAT_CHECK" fs/stat.c; then
             perl -0pi -e 's/(\terror = vfs_getattr\(&path, stat, request_mask, flags\);\n)\tif \(error\)\n\t\tgoto out_path;\n/$1/' fs/stat.c
             STAT_ADAPT=1
           fi
@@ -906,47 +934,39 @@ jobs:
           fi
           if [ "$STAT_ADAPT" = 1 ]; then
             perl -0pi -e 's/(\terror = vfs_getattr\(&path, stat, request_mask, flags\);\n)/$1\tif (error)\n\t\tgoto out_path;\n/' fs/stat.c
+            perl -0ne "$STAT_CHECK" fs/stat.c || { echo "[ERROR] Cek error vfs_getattr gagal dikembalikan"; exit 1; }
           fi
-          if [ "$ROOT_TYPE" = "ksunext" ]; then
-            grep -rq 'KSU_SUSFS' KernelSU/kernel/Kconfig || {
-              echo "[ERROR] KSU_SUSFS tidak ada di Kconfig KernelSU-Next."
-              echo "   KernelSU-Next harus memakai pershoot/KernelSU-Next branch dev-susfs (atau branch lain yang berisi SUSFS)."
-              exit 1
-            }
-          fi
-          cp -f "$KP/fs/susfs.c" fs/susfs.c
-          cp -f "$KP"/include/linux/susfs*.h include/linux/
           grep -q 'susfs' fs/Makefile || echo 'obj-$(CONFIG_KSU_SUSFS) += susfs.o' >> fs/Makefile
-          # finasu/bakasu: hook wajib ada. ksunext: nama hook bisa beda, cukup peringatan.
-          STRICT=1; ICON="[ERROR]"
-          if [ "$ROOT_TYPE" = "ksunext" ]; then STRICT=0; ICON="[WARN]"; fi
-          MISS=0
-          chk() { grep -q "$1" "$2" || { echo "$ICON Hook $1 tidak ada di $2"; MISS=1; }; }
-          chk ksu_handle_setresuid kernel/sys.c
-          chk ksu_handle_execveat fs/exec.c
-          chk ksu_handle_faccessat fs/open.c
-          chk ksu_handle_sys_read fs/read_write.c
-          chk ksu_handle_stat fs/stat.c
-          chk ksu_handle_vfs_fstat fs/stat.c
-          chk ksu_handle_sys_reboot kernel/reboot.c
-          chk ksu_handle_input_handle_event drivers/input/input.c
-          if [ "$MISS" = 1 ]; then
-            [ "$STRICT" = 0 ] || exit 1
-            echo "[WARN] Ada hook yang tidak terdeteksi, cek log di atas"
+          wk_script susfs_fdinfo_fanotify_arity.py 1a58f8f288942d054bd1551872cd0b9937d9e69a1ffbb5c4361dc47eada9c893
+          python3 "$RUNNER_TEMP/susfs_fdinfo_fanotify_arity.py" "$PWD"
+
+          # 5. Cek hook (finasu/bakasu wajib, ksunext cukup peringatan)
+          if [ "$ROOT_TYPE" = "ksunext" ]; then
+            grep -rq 'KSU_SUSFS' KernelSU/kernel/Kconfig || { echo "[ERROR] KSU_SUSFS tidak ada di Kconfig KernelSU-Next (pakai pershoot dev-susfs)"; exit 1; }
           fi
-          printf '%s\n' \
-            CONFIG_KSU_SUSFS_SUS_PATH=y \
-            CONFIG_KSU_SUSFS_SUS_MOUNT=y \
-            CONFIG_KSU_SUSFS_SUS_KSTAT=y \
-            CONFIG_KSU_SUSFS_SPOOF_UNAME=y \
-            CONFIG_KSU_SUSFS_ENABLE_LOG=y \
-            CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y \
-            CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y \
-            CONFIG_KSU_SUSFS_OPEN_REDIRECT=y \
-            CONFIG_KSU_SUSFS_SUS_MAP=y \
-            >> "arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
+          MISS=0
+          for h in setresuid:kernel/sys.c execveat:fs/exec.c faccessat:fs/open.c sys_read:fs/read_write.c \
+                   stat:fs/stat.c vfs_fstat:fs/stat.c sys_reboot:kernel/reboot.c input_handle_event:drivers/input/input.c; do
+            grep -q "ksu_handle_${h%%:*}" "${h#*:}" || { echo "[WARN] Hook ksu_handle_${h%%:*} tidak ada di ${h#*:}"; MISS=1; }
+          done
+          if [ "$MISS" = 1 ] && [ "$ROOT_TYPE" != "ksunext" ]; then echo "[ERROR] Hook wajib tidak lengkap"; exit 1; fi
+
+          # 6. Config SUSFS
+          OPTS=(SUS_PATH SUS_MOUNT SUS_KSTAT SPOOF_UNAME ENABLE_LOG HIDE_KSU_SUSFS_SYMBOLS SPOOF_CMDLINE_OR_BOOTCONFIG OPEN_REDIRECT SUS_MAP)
+          [ "$PICKED" = yes ] && OPTS+=(PRIORITY_UID_FILTER)
+          set_y CONFIG_KSU_SUSFS
+          for o in "${OPTS[@]}"; do
+            set_y "CONFIG_KSU_SUSFS_$o"
+            grep -qE "^[[:space:]]*(menu)?config KSU_SUSFS_$o\$" drivers/kernelsu/Kconfig \
+              || echo "[WARN] KSU_SUSFS_$o tidak dideklarasikan di Kconfig root"
+          done
           grep -E '^#define SUSFS_VERSION' include/linux/susfs.h || true
-          echo "SUSFS_ON=yes" >> $GITHUB_ENV
+          echo "SUSFS_ON=yes" >> "$GITHUB_ENV"
+          echo "SUSFS_PICKED=$PICKED" >> "$GITHUB_ENV"
+          {
+            echo "### 🧬 SUSFS"
+            echo "- Commit: \`$SUSFS_HASH\` (pershoot: $PICKED)"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: "🧲 Add NoMount (opsional, varian ksu)"
         if: ${{ matrix.variant == 'ksu' && github.event.inputs.useNomount == 'yes' }}
@@ -1403,7 +1423,7 @@ jobs:
           mkdir -p pkg
           cp out/dist/Image pkg/Image
           EXPECT=$(prebuilts/clang/host/linux-x86/clang-r450784e/bin/clang --version | grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+')
-          printf 'KSU_HASH=%s\nKSU_TAG=%s\nSUSFS=%s\nCLANG_CREDIT_LABEL="%s"\nCLANG_CREDIT_DETAIL="%s"\nCLANG_EXPECT="%s"\nBBR3=%s\nNOMOUNT=%s\nSRC_VERSION=%s\nSRC_URL=%s\nSRC_BRANCH=%s\n' "${KSU_HASH:-}" "${KSU_TAG:-}" "${SUSFS_ON:-no}" "${CLANG_CREDIT_LABEL:-}" "${CLANG_CREDIT_DETAIL:-}" "$EXPECT" "${BBR3_ON:-no}" "${NOMOUNT_ON:-no}" "${SRC_VERSION:-}" "${SRC_URL:-}" "${SRC_BRANCH:-}" > pkg/info.env
+          printf 'KSU_HASH=%s\nKSU_TAG=%s\nSUSFS=%s\nCLANG_CREDIT_LABEL="%s"\nCLANG_CREDIT_DETAIL="%s"\nCLANG_EXPECT="%s"\nBBR3=%s\nNOMOUNT=%s\nSRC_VERSION=%s\nSRC_URL=%s\nSRC_BRANCH=%s\nPICKED=%s\n' "${KSU_HASH:-}" "${KSU_TAG:-}" "${SUSFS_ON:-no}" "${CLANG_CREDIT_LABEL:-}" "${CLANG_CREDIT_DETAIL:-}" "$EXPECT" "${BBR3_ON:-no}" "${NOMOUNT_ON:-no}" "${SRC_VERSION:-}" "${SRC_URL:-}" "${SRC_BRANCH:-}" "${SUSFS_PICKED:-no}" > pkg/info.env
 
       - name: "📤 Upload Image"
         uses: actions/upload-artifact@v6
@@ -1453,7 +1473,7 @@ jobs:
           git -C AnyKernel3 fetch -q --depth=1 https://github.com/topnotchfreaks/AnyKernel3 5f8f5be2b1ccd281b0b2d16166130933f3b696cb
           git -C AnyKernel3 checkout -q FETCH_HEAD
           find AnyKernel3 -type f -size +5M -not -path '*/.git/*' -print -delete
-          KSU_HASH=""; KSU_TAG=""; SUSFS="no"; BBR3="no"; NOMOUNT="no"
+          KSU_HASH=""; KSU_TAG=""; SUSFS="no"; BBR3="no"; NOMOUNT="no"; PICKED="no"
           for s in $SOURCES; do
             for v in $VARIANTS; do
               D="parts/kernel-$s-$v"
@@ -1468,6 +1488,7 @@ jobs:
                 KSU_TAG=$(val "$D/info.env" KSU_TAG)
                 SUSFS=$(val "$D/info.env" SUSFS)
                 NOMOUNT=$(val "$D/info.env" NOMOUNT)
+                [ "$(val "$D/info.env" PICKED)" = "yes" ] && PICKED="yes"
               fi
               [ "$(val "$D/info.env" BBR3)" = "yes" ] && BBR3="yes"
             done
@@ -1514,6 +1535,8 @@ jobs:
             if [ "$KEY" = "up" ]; then VAR=noksu; else VAR=ksu; fi
             ui_print "- Varian: $VAR"
           fi
+          VING_SRC=$SRC
+          VING_VAR=$VAR
           mv -f "$AKHOME/Image.$SRC.$VAR" "$AKHOME/Image" || abort "Image $SRC/$VAR tidak ditemukan"
           rm -f "$AKHOME"/Image.*.*
           EOS
@@ -1534,9 +1557,8 @@ jobs:
           LINE="$LINE" awk '/^# Kernel selection function/{print ENVIRON["LINE"]; print ""; skip=1} /^# boot install/{skip=0} !skip' "$AK" > ak.tmp
           cat ak.tmp > "$AK"; rm -f ak.tmp
           sh -n "$AK"
-          credit() { printf 'ui_print " - %s"\n' "$1" >> AnyKernel3/anykernel.sh; echo "- $1" >> AnyKernel3/CREDITS.txt; }
+          credit() { echo "- $1" >> AnyKernel3/CREDITS.txt; }
           echo "$NAME Kernel - Redmi Note 13 4G (sapphire, sapphiren)" > AnyKernel3/CREDITS.txt
-          printf 'ui_print " "\nui_print "%s Kernel"\nui_print "Credits:"\n' "$NAME" >> AnyKernel3/anykernel.sh
           SRC_LINES=""
           for s in $SOURCES; do
             I="parts/kernel-$s-${VARIANTS%% *}/info.env"
@@ -1568,10 +1590,62 @@ jobs:
           credit "showdo / vc-teahouse: Baseband-guard"
           if [ -n "$KSU_HASH" ]; then credit "$ROOT_CREDIT"; echo "Root: $ROOT_URL" >> AnyKernel3/CREDITS.txt; fi
           [ "$SUSFS" = "yes" ] && credit "simonpunk: SUSFS"
+          [ "$SUSFS" = "yes" ] && credit "WildKernels: skrip perbaikan SUSFS"
+          [ "$PICKED" = "yes" ] && credit "pershoot: tambahan SUSFS"
           [ "$NOMOUNT" = "yes" ] && credit "maxsteeel: NoMount"
           [ "$BBR3" = "yes" ] && credit "Google / WildKernels: BBRv3"
           credit "Saverio Mascolo dkk: TCP Westwood+"
           [ -n "$CLANG_CREDIT_LABEL" ] && credit "$CLANG_CREDIT_LABEL: compiler"
+          # Tampilan akhir flash; daftar kredit lengkap ada di CREDITS.txt
+          UI=AnyKernel3/anykernel.sh
+          ui() { printf 'ui_print "%s"\n' "$1" >> "$UI"; }
+          LINE_2="=============================="
+          per_source() {
+            for s in $SOURCES; do
+              I="parts/kernel-$s-${VARIANTS%% *}/info.env"
+              case "$s" in
+                google) LABEL="Google (GKI)" ;;
+                clo) LABEL="GKICA (Codename-riho)" ;;
+                saroj|angel) LABEL="Angel (sapphire)" ;;
+                *) LABEL="Custom" ;;
+              esac
+              if [ "$ASK_SRC" = 1 ]; then echo "if [ \"\$VING_SRC\" = $s ]; then" >> "$UI"; fi
+              if [ "$1" = versi ]; then ui " Versi  : $(val "$I" SRC_VERSION)"; else ui " Source  : $LABEL"; fi
+              if [ "$ASK_SRC" = 1 ]; then echo "fi" >> "$UI"; fi
+            done
+          }
+          root_info() {
+            ui " Root   : $ROOT_LABEL"
+            if [ "$SUSFS" = "yes" ]; then ui " SUSFS  : Aktif"; else ui " SUSFS  : Tidak"; fi
+          }
+          ui " "
+          ui "$LINE_2"
+          ui "  $NAME KERNEL 5.15"
+          ui "$LINE_2"
+          ui " Device : sapphire"
+          per_source versi
+          if [ "$ASK_VAR" = 1 ]; then
+            echo 'if [ "$VING_VAR" = ksu ]; then' >> "$UI"
+            root_info
+            echo 'else' >> "$UI"
+            ui " Root   : Tanpa root"
+            echo 'fi' >> "$UI"
+          elif [ "$DEF_VAR" = ksu ]; then
+            root_info
+          else
+            ui " Root   : Tanpa root"
+          fi
+          ui "------------------------------"
+          per_source label
+          ui " Builder : Zepharo, topnotchfreaks"
+          if [ "$SUSFS" = "yes" ]; then
+            if [ "$ASK_VAR" = 1 ]; then echo 'if [ "$VING_VAR" = ksu ]; then' >> "$UI"; fi
+            ui " SUSFS   : simonpunk"
+            if [ "$ASK_VAR" = 1 ]; then echo 'fi' >> "$UI"; fi
+          fi
+          ui " Flasher : osm0sis (AnyKernel3)"
+          ui " Kredit lengkap: CREDITS.txt"
+          ui "$LINE_2"
           {
             echo
             printf '%s' "$SRC_LINES"
@@ -1579,6 +1653,8 @@ jobs:
             echo "Packaging: https://github.com/osm0sis/AnyKernel3"
             echo "Baseband-guard: https://github.com/vc-teahouse/Baseband-guard"
             [ "$SUSFS" = "yes" ] && echo "SUSFS: https://gitlab.com/simonpunk/susfs4ksu"
+            [ "$SUSFS" = "yes" ] && echo "Skrip SUSFS: https://github.com/WildKernels/GKI_KernelSU_SUSFS"
+            [ "$PICKED" = "yes" ] && echo "Tambahan SUSFS: https://gitlab.com/pershoot/susfs4ksu"
             [ "$NOMOUNT" = "yes" ] && echo "NoMount: https://github.com/maxsteeel/nomount"
             [ "$BBR3" = "yes" ] && echo "BBRv3: https://github.com/google/bbr (backport: https://github.com/WildKernels/kernel_patches)"
             echo "Mentor / code cleanup: https://github.com/Codename-riho"
