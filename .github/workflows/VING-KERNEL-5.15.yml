@@ -1,4 +1,4 @@
-name: "VING KERNEL BUILDER 5.15"
+name: "VING-KERNEL-5.15"
 
 env:
   OUT_DIR: "out"
@@ -59,7 +59,7 @@ on:
           - "O3"
           - "Os"
       rootType:
-        description: "Pilih root untuk varian ksu: finasu | bakasu | ksunext (KernelSU-Next)"
+        description: "Pilih root untuk varian ksu: finasu | bakasu | ksunext (KernelSU-Next) | sukisu-nova (SukiSU Nova)"
         required: true
         type: choice
         default: "bakasu"
@@ -67,6 +67,7 @@ on:
           - "finasu"
           - "bakasu"
           - "ksunext"
+          - "sukisu-nova"
       buildKSU:
         description: "Varian yang dibuild (both = ada pilihan saat flash)"
         required: true
@@ -779,7 +780,7 @@ jobs:
             echo "- Pasang manager dari rilis: https://github.com/${KSU_REPO}/releases (pilih versi yang sama dengan \`${REF}\`)"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: "🛡️ Add BakaSU (root = bakasu, built-in bukan LKM)"
+      - name: "🛡️ Add BakaSU (root = bakasu)"
         if: ${{ matrix.variant == 'ksu' && github.event.inputs.rootType == 'bakasu' }}
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         run: |
@@ -818,7 +819,7 @@ jobs:
           echo "KSU_HASH=$KSU_HASH" >> $GITHUB_ENV
           echo "KSU_TAG=$KSU_REF" >> $GITHUB_ENV
 
-      - name: "🛡️ Add KernelSU-Next (root = ksunext, built-in bukan LKM)"
+      - name: "🛡️ Add KernelSU-Next (root = ksunext)"
         if: ${{ matrix.variant == 'ksu' && github.event.inputs.rootType == 'ksunext' }}
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         run: |
@@ -862,6 +863,54 @@ jobs:
           printf '%s\n' $OPTS >> "$CONFIG_FILE"
           echo "KSU_HASH=$KSU_HASH" >> $GITHUB_ENV
           echo "KSU_TAG=$KSU_REF" >> $GITHUB_ENV
+
+      - name: "🛡️ Add SukiSU Nova (root = sukisu-nova)"
+        if: ${{ matrix.variant == 'ksu' && github.event.inputs.rootType == 'sukisu-nova' }}
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        env:
+          IN_SUSFS: ${{ github.event.inputs.useSusfs }}
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          DIR="SukiSU"
+          # builtin = hook manual (dipasangkan dengan patch SUSFS); main = kprobes/tracepoint
+          if [ "$IN_SUSFS" = "yes" ]; then KSU_REF="builtin"; else KSU_REF="main"; fi
+          # Mirror Codeberg dulu (server utama dilaporkan sering tak terjangkau dari runner GitHub).
+          # Mirror GitHub sengaja tidak dipakai karena tertinggal.
+          URL_OK=""
+          for URL in https://codeberg.org/shirkneko/SukiSU.git https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git; do
+            rm -rf "$DIR"
+            # clone penuh: nomor versi dihitung dari riwayat commit
+            if timeout 600 git clone "$URL" "$DIR" && git -C "$DIR" checkout -q "$KSU_REF"; then
+              URL_OK="$URL"; break
+            fi
+            echo "[WARN] Gagal mengambil $KSU_REF dari $URL"
+          done
+          [ -n "$URL_OK" ] || { echo "[ERROR] SukiSU Nova tidak bisa diambil"; exit 1; }
+          git -C "$DIR" rev-parse -q --verify refs/heads/main >/dev/null || git -C "$DIR" branch main origin/main
+          KSU_HASH=$(git -C "$DIR" rev-parse --short=12 HEAD)
+          KSU_DATE=$(git -C "$DIR" log -1 --format=%cs)
+          echo "[OK] SukiSU Nova: ${URL_OK}@${KSU_REF} (${KSU_HASH}, ${KSU_DATE})"
+          test -f "$DIR/kernel/Kconfig" || { echo "[ERROR] $DIR/kernel/Kconfig tidak ada"; exit 1; }
+          ln -sfn "../$DIR/kernel" drivers/kernelsu
+          grep -q "kernelsu" drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
+          grep -q "kernelsu" drivers/Kconfig  || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          test -f drivers/kernelsu/Kconfig || { echo "[ERROR] Symlink kernelsu rusak"; exit 1; }
+          CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
+          sed -i -E '/^(# )?CONFIG_(KSU|KPM)([_= ]|$)/d' "$CONFIG_FILE"
+          if [ "$IN_SUSFS" = "yes" ]; then
+            OPTS=(CONFIG_KSU=y CONFIG_KSU_SUSFS=y)
+          else
+            OPTS=(CONFIG_KSU=y CONFIG_KPROBES=y CONFIG_EXT4_FS=y)
+          fi
+          printf '%s\n' "${OPTS[@]}" CONFIG_KPM=y CONFIG_KALLSYMS=y CONFIG_KALLSYMS_ALL=y >> "$CONFIG_FILE"
+          echo "KSU_HASH=$KSU_HASH" >> $GITHUB_ENV
+          echo "KSU_TAG=$KSU_REF" >> $GITHUB_ENV
+          {
+            echo "### 🛡️ SukiSU Nova"
+            echo "- Source: \`${URL_OK}@${KSU_REF}\` (\`${KSU_HASH}\`, ${KSU_DATE})"
+            echo "- Manager: com.sukisu.nova, pakai versi yang cocok dengan commit di atas"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: "🧬 Apply SUSFS (inline hook, semua root)"
         if: ${{ matrix.variant == 'ksu' && github.event.inputs.useSusfs == 'yes' }}
@@ -1376,11 +1425,19 @@ jobs:
                     grep -q '^CONFIG_KSU_TRACEPOINT_HOOK=y' "$CFG" && fail "Tracepoint hook masih aktif bareng SUSFS"
                   fi
                   ;;
+                sukisu-nova)
+                  grep -q '^CONFIG_KSU=y' "$CFG" || fail "CONFIG_KSU bukan =y (harus built-in)"
+                  grep -q '^CONFIG_KPM=y' "$CFG" || fail "CONFIG_KPM tidak aktif di .config"
+                  if [ "$SUSFS_IN" = "yes" ]; then
+                    grep -q '^CONFIG_KSU_SUSFS=y' "$CFG" || fail "CONFIG_KSU_SUSFS tidak aktif di .config"
+                    find out -type f -name 'susfs.o' | grep -q . || fail "susfs.o tidak ikut terkompilasi"
+                  fi
+                  ;;
                 ksunext)
-                  grep -q '^CONFIG_KSU=y' "$CFG" || fail "CONFIG_KSU bukan =y (harus built-in, bukan =m/LKM)"
+                  grep -q '^CONFIG_KSU=y' "$CFG" || fail "CONFIG_KSU bukan =y (harus built-in)"
                   if grep -qE '^CONFIG_KSU[A-Z_]*=m' "$CFG"; then
                     grep -E '^CONFIG_KSU[A-Z_]*=m' "$CFG"
-                    fail "Ada opsi KSU/SUSFS berstatus =m (LKM), semua harus built-in (=y)"
+                    fail "Ada opsi KSU/SUSFS berstatus =m, semua harus built-in (=y)"
                   fi
                   if [ "$SUSFS_IN" = "yes" ]; then
                     find out -type f -name 'susfs.o' | grep -q . \
@@ -1394,6 +1451,7 @@ jobs:
             case "$ROOT" in
               finasu)  ROOT_PAT='kernelsu|finasu|ksu_';  ROOT_NAME="FinaSU" ;;
               bakasu)  ROOT_PAT='kernelsu|bakasu|ksu_';  ROOT_NAME="BakaSU" ;;
+              sukisu-nova) ROOT_PAT='sukisu|kernelsu|ksu_'; ROOT_NAME="SukiSU Nova" ;;
               *)       ROOT_PAT='kernelsu|ksu_';         ROOT_NAME="KernelSU-Next" ;;
             esac
             strings out/dist/Image | grep -qiE "$ROOT_PAT" \
@@ -1418,6 +1476,24 @@ jobs:
               fail "Varian noksu ternyata mengandung KSU"
             fi
           fi
+
+      - name: "🩹 Patch KPM (SukiSU Nova)"
+        if: ${{ matrix.variant == 'ksu' && github.event.inputs.rootType == 'sukisu-nova' }}
+        working-directory: ${{ env.WORK_DIR }}
+        run: |
+          set -euo pipefail
+          URL="https://github.com/SukiSU-Nova/SukiSU_KernelPatch_patch/releases/download/0.14.0"
+          D="$RUNNER_TEMP/kp"; mkdir -p "$D"
+          for f in kptools-linux kpimg; do curl -fsSL --retry 3 -o "$D/$f" "$URL/$f"; done
+          printf '%s  %s\n' \
+            a6b912ca964d35427d7fbcd87273abac604970e9746fa0613362be971f07259d "$D/kptools-linux" \
+            ab020f31ca1c058603917e46d8a6691fbce0dd5cdc135a9cd8dc780e89472716 "$D/kpimg" | sha256sum -c -
+          chmod +x "$D/kptools-linux"
+          "$D/kptools-linux" -p -i out/dist/Image -k "$D/kpimg" -o "$D/Image.kpm"
+          OLD=$(stat -c%s out/dist/Image); NEW=$(stat -c%s "$D/Image.kpm")
+          [ "$NEW" -ge $((OLD + $(stat -c%s "$D/kpimg"))) ] || { echo "[ERROR] kpimg tidak tertanam di Image"; exit 1; }
+          mv -f "$D/Image.kpm" out/dist/Image
+          echo "[OK] KPM dipatch: $OLD -> $NEW byte"
 
       - name: "📁 Kumpulkan hasil"
         working-directory: ${{ env.WORK_DIR }}
@@ -1475,6 +1551,7 @@ jobs:
           val() { grep -m1 "^$2=" "$1" | cut -d= -f2- | sed 's/^"//; s/"$//' || true; }
           case "${ROOT_TYPE:-finasu}" in
             bakasu)  ROOT_LABEL="BakaSU"; ROOT_CREDIT="BakaSU Team: root"; ROOT_URL="https://github.com/Baka-SU/BakaSU" ;;
+            sukisu-nova) ROOT_LABEL="SukiSU Nova"; ROOT_CREDIT="ShirkNeko / SukiSU Nova: root"; ROOT_URL="https://github.com/SukiSU-Nova/SukiSU-Nova" ;;
             ksunext) ROOT_LABEL="KernelSU-Next"; ROOT_CREDIT="rifsxd / pershoot (KernelSU-Next): root"; ROOT_URL="https://github.com/KernelSU-Next/KernelSU-Next (SUSFS: https://github.com/pershoot/KernelSU-Next)" ;;
             *)       ROOT_LABEL="FinaSU"; ROOT_CREDIT="LyraVoid / FinaSU: root"; ROOT_URL="https://github.com/LyraVoid/FinaSU" ;;
           esac
@@ -1603,6 +1680,11 @@ jobs:
           credit "osm0sis: AnyKernel3"
           credit "showdo / vc-teahouse: Baseband-guard"
           if [ -n "$KSU_HASH" ]; then credit "$ROOT_CREDIT"; echo "Root: $ROOT_URL" >> AnyKernel3/CREDITS.txt; fi
+          if [ -n "$KSU_HASH" ] && [ "${ROOT_TYPE:-}" = "sukisu-nova" ]; then
+            credit "tiann: KernelSU (dasar SukiSU Nova)"
+            credit "bmax121 / ShirkNeko: KernelPatch (KPM)"
+            echo "KPM: https://github.com/SukiSU-Nova/SukiSU_KernelPatch_patch" >> AnyKernel3/CREDITS.txt
+          fi
           [ "$SUSFS" = "yes" ] && credit "simonpunk: SUSFS"
           [ "$SUSFS" = "yes" ] && credit "WildKernels: skrip perbaikan SUSFS"
           [ "$PICKED" = "yes" ] && credit "pershoot: tambahan SUSFS"
@@ -1699,6 +1781,7 @@ jobs:
             case "${ROOT_TYPE:-finasu}" in
               finasu) SUFFIX="${SUFFIX}_FinaSU" ;;
               bakasu) SUFFIX="${SUFFIX}_BakaSU" ;;
+              sukisu-nova) SUFFIX="${SUFFIX}_SukiSUNova" ;;
               *)      SUFFIX="${SUFFIX}_KSUNext" ;;
             esac
           fi
