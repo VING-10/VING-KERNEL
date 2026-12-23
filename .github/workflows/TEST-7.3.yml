@@ -23,7 +23,7 @@ on:
           - "ksu"
           - "both"
       rootType:
-        description: "Root untuk varian ksu: ksunext (teruji) | bakasu | finasu | sukisu-nova + KPM (eksperimental)"
+        description: "Root untuk varian ksu: ksunext (teruji) | bakasu | finasu | sukisu-nova (eksperimental, tanpa KPM di 7.3)"
         required: true
         type: choice
         default: "ksunext"
@@ -616,7 +616,7 @@ jobs:
             CONFIG_KPROBES=y CONFIG_HAVE_KPROBES=y CONFIG_KPROBE_EVENTS=y CONFIG_KALLSYMS=y CONFIG_MODULES=y >> "$DEFCONFIG_PATH"
 
           if [ "$ROOT_TYPE" = "sukisu-nova" ]; then
-            printf '%s\n' CONFIG_KPM=y CONFIG_KALLSYMS_ALL=y >> "$DEFCONFIG_PATH"
+            printf '%s\n' CONFIG_KALLSYMS_ALL=y >> "$DEFCONFIG_PATH"
           fi
           if [ "$ROOT_TYPE" = "bakasu" ]; then
             echo "CONFIG_KSU_TRACEPOINT_HOOK=y" >> "$DEFCONFIG_PATH"
@@ -971,7 +971,7 @@ jobs:
           echo "$CFGS" | xargs grep -l '^CONFIG_KSU=y' >/dev/null 2>&1 || { echo "[ERROR] CONFIG_KSU=y tidak aktif (lihat step Diagnosa root)"; exit 1; }
           echo "[OK] CONFIG_KSU=y aktif (${ROOT_TYPE})"
           if [ "$ROOT_TYPE" = "sukisu-nova" ]; then
-            echo "$CFGS" | xargs grep -l '^CONFIG_KPM=y' >/dev/null 2>&1 || { echo "[ERROR] CONFIG_KPM tidak aktif"; exit 1; }
+            echo "[INFO] KPM dilewati: KernelPatch belum mendukung Linux 7.x"
           fi
           echo "$CFGS" | xargs grep -h '^CONFIG_KSU' | sort -u || true
 
@@ -1075,28 +1075,6 @@ jobs:
           fi
           exit 0
 
-      - name: "🩹 Patch KPM (SukiSU Nova)"
-        if: ${{ matrix.variant == 'ksu' && github.event.inputs.rootType == 'sukisu-nova' }}
-        run: |
-          set -euo pipefail
-          Z="$BUILT_ZIP"
-          URL="https://github.com/SukiSU-Nova/SukiSU_KernelPatch_patch/releases/download/0.14.0"
-          D="$RUNNER_TEMP/kp"; mkdir -p "$D/x"
-          for f in kptools-linux kpimg; do curl -fsSL --retry 3 -o "$D/$f" "$URL/$f"; done
-          printf '%s  %s\n' \
-            a6b912ca964d35427d7fbcd87273abac604970e9746fa0613362be971f07259d "$D/kptools-linux" \
-            ab020f31ca1c058603917e46d8a6691fbce0dd5cdc135a9cd8dc780e89472716 "$D/kpimg" | sha256sum -c -
-          chmod +x "$D/kptools-linux"
-          LIST=$(unzip -Z1 "$Z")
-          E=$(grep -m1 -E '^(boot-files/)?Image$' <<< "$LIST")
-          unzip -q -o "$Z" "$E" -d "$D/x"
-          "$D/kptools-linux" -p -i "$D/x/$E" -k "$D/kpimg" -o "$D/Image.kpm"
-          OLD=$(stat -c%s "$D/x/$E"); NEW=$(stat -c%s "$D/Image.kpm")
-          [ "$NEW" -ge $((OLD + $(stat -c%s "$D/kpimg"))) ] || { echo "[ERROR] kpimg tidak tertanam di Image"; exit 1; }
-          mv -f "$D/Image.kpm" "$D/x/$E"
-          ( cd "$D/x" && zip -q "$Z" "$E" )
-          echo "[OK] KPM dipatch ($E): $OLD -> $NEW byte"
-
       - name: "📦 Repack: nama + kredit + installer"
         run: |
           set -e
@@ -1167,7 +1145,7 @@ jobs:
               case "$ROOT_TYPE" in
                 bakasu) echo "- Baka-SU: BakaSU (root)" ;;
                 finasu) echo "- LyraVoid: FinaSU (root)" ;;
-                sukisu-nova) echo "- ShirkNeko: SukiSU Nova (root); tiann: KernelSU"; echo "- bmax121 / ShirkNeko: KernelPatch (KPM)" ;;
+                sukisu-nova) echo "- ShirkNeko: SukiSU Nova (root); tiann: KernelSU" ;;
                 *)      echo "- rifsxd: KernelSU-Next (root)" ;;
               esac
             fi
