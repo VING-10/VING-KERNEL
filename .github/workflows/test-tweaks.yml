@@ -1,4 +1,4 @@
-name: "TEST-TWEAKS"
+name: "TEST"
 
 env:
   OUT_DIR: "out"
