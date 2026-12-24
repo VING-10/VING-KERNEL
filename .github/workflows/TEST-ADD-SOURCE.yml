@@ -1,4 +1,4 @@
-name: "TEST-TEST-500"
+name: "TEST-ADD-SOURCE"
 
 env:
   OUT_DIR: "out"
@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       kernelSource:
-        description: "Sumber: google-(GKI) = GKI polos | clo-(GKICA) = GKI+CLO | clo-(PURE) = CLO tanpa merge GKI | both-GKI+CLO(GKICA) = GKI + CLO GKICA | both-GKI+CLO(PURE) = GKI + CLO pure (pilih saat flash) | saroj | angel | custom"
+        description: "Sumber: google-(GKI) = GKI polos | clo-(GKICA) = GKI+CLO | clo-(PURE) = CLO tanpa merge GKI | both-GKI+CLO(GKICA) = GKI + CLO GKICA | both-GKI+CLO(PURE) = GKI + CLO pure (pilih saat flash) | saroj | angel | zepharo / zephyr / topnotch (TopNotchFreaks) | custom"
         required: true
         type: choice
         default: "google-(GKI)"
@@ -21,6 +21,9 @@ on:
           - "both-GKI+CLO(PURE)"
           - "saroj"
           - "angel"
+          - "zepharo"
+          - "zephyr"
+          - "topnotch"
           - "custom"
       kernelSourceURL:
         description: "URL repo kernel (hanya dipakai jika kernelSource = custom)"
@@ -136,8 +139,8 @@ jobs:
       kernelDir: common_${{ github.event.inputs.kernelDevice || 'gki' }}
       kernelName: common
       WORK_DIR: ${{ github.workspace }}
-      SRC_URL: ${{ (matrix.source == 'google' && 'https://android.googlesource.com/kernel/common') || (matrix.source == 'clo' && 'https://github.com/Codename-riho/Kernel_builder') || (matrix.source == 'clo-pure' && 'https://git.codelinaro.org/clo/la/kernel/msm-5.15.git') || (matrix.source == 'saroj' && 'https://github.com/saroj-nokia/kernel_xiaomi_sapphire') || (matrix.source == 'angel' && 'https://github.com/The-Angel-Place-Sapphire/kernel_xiaomi_sapphire') || github.event.inputs.kernelSourceURL }}
-      SRC_BRANCH: ${{ (matrix.source == 'google' && 'android13-5.15-lts') || (matrix.source == 'clo' && 'GKICA') || (matrix.source == 'clo-pure' && 'kernel.lnx.5.15.r1-rel') || ((matrix.source == 'saroj' || matrix.source == 'angel') && 'lineage-23.2') || '' }}
+      SRC_URL: ${{ (matrix.source == 'google' && 'https://android.googlesource.com/kernel/common') || (matrix.source == 'clo' && 'https://github.com/Codename-riho/Kernel_builder') || (matrix.source == 'clo-pure' && 'https://git.codelinaro.org/clo/la/kernel/msm-5.15.git') || ((matrix.source == 'zepharo' || matrix.source == 'zephyr' || matrix.source == 'topnotch') && 'https://github.com/topnotchfreaks/kernel_msm-5.15') || (matrix.source == 'saroj' && 'https://github.com/saroj-nokia/kernel_xiaomi_sapphire') || (matrix.source == 'angel' && 'https://github.com/The-Angel-Place-Sapphire/kernel_xiaomi_sapphire') || github.event.inputs.kernelSourceURL }}
+      SRC_BRANCH: ${{ (matrix.source == 'google' && 'android13-5.15-lts') || (matrix.source == 'clo' && 'GKICA') || (matrix.source == 'zepharo' && 'zepharo') || (matrix.source == 'zephyr' && 'zephyr') || (matrix.source == 'topnotch' && 'topnotchfreaks') || (matrix.source == 'clo-pure' && 'kernel.lnx.5.15.r1-rel') || ((matrix.source == 'saroj' || matrix.source == 'angel') && 'lineage-23.2') || '' }}
 
     steps:
       - name: "🧪 Validasi input (kernelName, source & root)"
@@ -1681,6 +1684,8 @@ jobs:
               clo-pure)
                 credit "Qualcomm / CodeLinaro: CLO msm-5.15 source"
                 credit "belowzeroiq: gki fixup patch" ;;
+              zepharo|zephyr|topnotch)
+                credit "TopNotchFreaks: kernel source (zepharo/zephyr/topnotchfreaks)" ;;
               saroj)
                 credit "Angel (The-Angel-Place-Sapphire): kernel source"
                 credit "saroj-nokia: kernel fork"
@@ -1786,6 +1791,9 @@ jobs:
             "both-GKI+CLO(PURE)") SRC_TAG="GKI+CLO-PURE" ;;
             saroj) SRC_TAG="SAROJ" ;;
             angel) SRC_TAG="ANGEL" ;;
+            zepharo) SRC_TAG="ZEPHARO" ;;
+            zephyr) SRC_TAG="ZEPHYR" ;;
+            topnotch) SRC_TAG="TOPNOTCH" ;;
             custom) SRC_TAG="CUSTOM" ;;
             *) SRC_TAG="" ;;
           esac
