@@ -1041,6 +1041,19 @@ jobs:
           echo "NOMOUNT_ON=yes" >> $GITHUB_ENV
           echo "[OK] NoMount aktif (CONFIG_NOMOUNT=y)"
 
+      - name: "🩹 Perbaiki eventpoll.c (field refcount hilang)"
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        run: |
+          set -euo pipefail
+          # Aktif hanya jika kode memakai ep->refcount tetapi field-nya tidak ada
+          if grep -q 'ep->refcount' fs/eventpoll.c && ! grep -qE '^[[:space:]]+refcount_t[[:space:]]+refcount;' fs/eventpoll.c; then
+            sed -i '/^struct eventpoll {/,/^};/ s/^\tstruct rcu_head rcu;/\trefcount_t refcount;\n\n&/' fs/eventpoll.c
+            grep -qE '^[[:space:]]+refcount_t[[:space:]]+refcount;' fs/eventpoll.c || { echo "[ERROR] Gagal menambah field refcount"; exit 1; }
+            echo "[OK] Field refcount ditambahkan ke struct eventpoll"
+          else
+            echo "[OK] eventpoll.c tidak perlu diperbaiki"
+          fi
+
       - name: "🌐 Apply BBRv3"
         if: ${{ github.event.inputs.useBbrv3 == 'yes' }}
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
@@ -1743,6 +1756,9 @@ jobs:
                 clo) LABEL="GKICA (Codename-riho)" ;;
                 clo-pure) LABEL="CLO Pure" ;;
                 saroj|angel) LABEL="Angel (sapphire)" ;;
+                zepharo) LABEL="Zepharo (TopNotchFreaks)" ;;
+                zephyr) LABEL="Zephyr (TopNotchFreaks)" ;;
+                topnotch) LABEL="TopNotchFreaks" ;;
                 *) LABEL="Custom" ;;
               esac
               if [ "$ASK_SRC" = 1 ]; then echo "if [ \"\$VING_SRC\" = $s ]; then" >> "$UI"; fi
