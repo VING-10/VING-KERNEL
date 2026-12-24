@@ -42,6 +42,7 @@ on:
           - "100Hz"
           - "250Hz"
           - "300Hz"
+          - "500Hz"
           - "1000Hz"
       optimizationLevel:
         description: "Compiler optimization level"
@@ -258,8 +259,8 @@ jobs:
             exit 1
           fi
 
-      - name: "🩹 Fixup CLO"
-        if: ${{ matrix.source == 'clo' || matrix.source == 'clo-pure' }}
+      - name: "🩹 GKI/CLO Fixup"
+        if: ${{ matrix.source == 'google' || matrix.source == 'clo' || matrix.source == 'clo-pure' }}
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         run: |
           set -euo pipefail
@@ -1115,6 +1116,13 @@ jobs:
           TICK="${{ github.event.inputs.tickRate }}"
           if [ "$TICK" != "default" ]; then
             HZ="${TICK%Hz}"
+            # Kernel 5.15 tidak punya pilihan 500Hz, jadi ditambahkan ke Kconfig.hz
+            if [ "$HZ" = "500" ] && ! grep -q 'config HZ_500' kernel/Kconfig.hz; then
+              sed -i '/^[[:space:]]*config HZ_1000$/i\	config HZ_500\n\t\tbool "500 HZ"\n' kernel/Kconfig.hz
+              sed -i '/default 1000 if HZ_1000/i\	default 500 if HZ_500' kernel/Kconfig.hz
+              grep -q 'config HZ_500' kernel/Kconfig.hz && grep -q 'default 500 if HZ_500' kernel/Kconfig.hz \
+                || { echo "[ERROR] Patch HZ_500 gagal"; exit 1; }
+            fi
             sed -i -E '/^(# )?CONFIG_HZ(_[0-9]+)?[= ]/d' "$CONFIG_FILE"
             cat >> "$CONFIG_FILE" << EOF
           CONFIG_HZ_${HZ}=y
@@ -1237,6 +1245,12 @@ jobs:
                 ;;
             esac
             echo "[OK] KERNELRELEASE bersih (tanpa whitespace)"
+            TICK="${{ github.event.inputs.tickRate }}"
+            if [ "$TICK" != "default" ]; then
+              grep -qx "CONFIG_HZ=${TICK%Hz}" "$KR_OUT/.config" \
+                || { echo "[ERROR] Tick rate $TICK tidak masuk ke .config"; exit 1; }
+              echo "[OK] CONFIG_HZ=${TICK%Hz} terkonfirmasi sebelum build"
+            fi
           else
             echo "[WARN] Tidak bisa membuat kernel.release di tahap awal, pengecekan dilewati."
             tail -n 15 "$RUNNER_TEMP/kr_defconfig.log" "$RUNNER_TEMP/kr_prepare.log" 2>/dev/null || true
@@ -1348,6 +1362,10 @@ jobs:
           CFG=$(find out -type f -name .config -path '*common*' | head -n1)
           echo "ℹ️ .config: ${CFG:-tidak ditemukan}"
           [ -n "$CFG" ] && grep -E '^CONFIG_HZ(_[0-9]+)?=|^CONFIG_CC_OPTIMIZE|^CONFIG_CC_VERSION_TEXT=' "$CFG" || true
+          TICK="${{ github.event.inputs.tickRate }}"
+          if [ -n "$CFG" ] && [ "$TICK" != "default" ]; then
+            grep -qx "CONFIG_HZ=${TICK%Hz}" "$CFG" || fail "Tick rate $TICK tidak masuk ke .config"
+          fi
           if [ -n "$CFG" ]; then
             LTO_WANT=$(printf '%s' "${{ github.event.inputs.ltoMode || 'thin' }}" | tr 'a-z' 'A-Z')
             LTO_GOT=$(grep -oE '^CONFIG_LTO_CLANG_(FULL|THIN)=y' "$CFG" | sed 's/^CONFIG_LTO_CLANG_//; s/=y//' || true)
@@ -1581,8 +1599,11 @@ jobs:
           sed -i "s/^kernel.string=.*/kernel.string=${NAME} Kernel/" AnyKernel3/anykernel.sh
           sed -i '/^device\.name[0-9]*=/d' AnyKernel3/anykernel.sh
           sed -i 's/^do\.devicecheck=.*/do.devicecheck=1\ndevice.name1=sapphire\ndevice.name2=sapphiren/' AnyKernel3/anykernel.sh
-          sed -i 's/^supported\.versions=.*/supported.versions=16 - 17/' AnyKernel3/anykernel.sh
-          grep -qx 'supported.versions=16 - 17' AnyKernel3/anykernel.sh || { echo "[ERROR] supported.versions tidak ditemukan"; exit 1; }
+          # saroj/angel (source lineage) = 16-17, selain itu 13-17
+          case "$IN_SOURCE" in saroj|angel) ANDROID_VER="16-17" ;; *) ANDROID_VER="13-17" ;; esac
+          sed -i "s/^supported\.versions=.*/supported.versions=$ANDROID_VER/" AnyKernel3/anykernel.sh
+          grep -qx "supported.versions=$ANDROID_VER" AnyKernel3/anykernel.sh || { echo "[ERROR] supported.versions tidak ditemukan"; exit 1; }
+          echo "[OK] Android yang didukung: $ANDROID_VER"
           cat > AnyKernel3/choose_kernel.sh << 'EOS'
           ask_key() {
             KEY=""
@@ -1648,7 +1669,9 @@ jobs:
             URL=$(val "$I" SRC_URL); BR=$(val "$I" SRC_BRANCH); VER=$(val "$I" SRC_VERSION)
             SRC_LINES="${SRC_LINES}Source $s: $URL (branch: ${BR:-default}, Linux ${VER:-?})"$'\n'
             case "$s" in
-              google) credit "Google (AOSP): Android Common Kernel / GKI source" ;;
+              google)
+                credit "Google (AOSP): Android Common Kernel / GKI source"
+                case " $SOURCES " in *" clo"*) ;; *) credit "belowzeroiq: gki fixup patch" ;; esac ;;
               clo)
                 credit "Codename-riho: GKICA merged source"
                 credit "Qualcomm / CodeLinaro: CLO code"
