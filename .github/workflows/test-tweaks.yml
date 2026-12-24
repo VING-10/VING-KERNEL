@@ -1,4 +1,4 @@
-name: "VING-KERNEL-BUILDER-5.15"
+name: "TEST-TWEAKS"
 
 env:
   OUT_DIR: "out"
