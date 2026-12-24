@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       kernelSource:
-        description: "Sumber: google-(GKI) = GKI polos | clo-(GKICA) = GKI+CLO | clo-(PURE) = CLO tanpa merge GKI | both-GKI+CLO(GKICA) = GKI + CLO GKICA | both-GKI+CLO(PURE) = GKI + CLO pure (pilih saat flash) | saroj | angel | zepharo / zephyr / topnotch (TopNotchFreaks) | custom"
+        description: "Sumber: google-(GKI) = GKI polos | clo-(GKICA) = GKI+CLO | clo-(PURE) = CLO tanpa merge GKI | both-GKI+CLO(GKICA) = GKI + CLO GKICA | both-GKI+CLO(PURE) = GKI + CLO pure (pilih saat flash) | saroj | angel | zepharo / zephyr / topnotch (TopNotchFreaks, Vendetta) | custom"
         required: true
         type: choice
         default: "google-(GKI)"
@@ -1054,6 +1054,19 @@ jobs:
             echo "[OK] eventpoll.c tidak perlu diperbaiki"
           fi
 
+      - name: "🔧 /proc/config.gz pakai config hasil build"
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        run: |
+          set -euo pipefail
+          # Source TopNotchFreaks mengisi config.gz dari defconfig stock, sehingga tickrate terbaca 300
+          if grep -qE '^\$\(obj\)/config_data: arch/' kernel/Makefile; then
+            sed -i -E 's|^(\$\(obj\)/config_data:) arch/[^ ]+|\1 $(KCONFIG_CONFIG)|' kernel/Makefile
+            grep -qF '$(obj)/config_data: $(KCONFIG_CONFIG) FORCE' kernel/Makefile || { echo "[ERROR] Gagal memperbaiki kernel/Makefile"; exit 1; }
+            echo "[OK] config.gz sekarang memakai .config hasil build"
+          else
+            echo "[OK] config.gz sudah memakai .config hasil build"
+          fi
+
       - name: "🌐 Apply BBRv3"
         if: ${{ github.event.inputs.useBbrv3 == 'yes' }}
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
@@ -1714,7 +1727,7 @@ jobs:
                 credit "Qualcomm / CodeLinaro: CLO msm-5.15 source"
                 credit "belowzeroiq: gki fixup patch" ;;
               zepharo|zephyr|topnotch)
-                credit "TopNotchFreaks: kernel source (zepharo/zephyr/topnotchfreaks)" ;;
+                credit "TopNotchFreaks: kernel source (zepharo/zephyr/topnotchfreaks (Vendetta))" ;;
               saroj)
                 credit "Angel (The-Angel-Place-Sapphire): kernel source"
                 credit "saroj-nokia: kernel fork"
@@ -1758,7 +1771,7 @@ jobs:
                 saroj|angel) LABEL="Angel (sapphire)" ;;
                 zepharo) LABEL="Zepharo (TopNotchFreaks)" ;;
                 zephyr) LABEL="Zephyr (TopNotchFreaks)" ;;
-                topnotch) LABEL="TopNotchFreaks" ;;
+                topnotch) LABEL="TopNotchFreaks (Vendetta)" ;;
                 *) LABEL="Custom" ;;
               esac
               if [ "$ASK_SRC" = 1 ]; then echo "if [ \"\$VING_SRC\" = $s ]; then" >> "$UI"; fi
@@ -1825,7 +1838,7 @@ jobs:
             angel) SRC_TAG="ANGEL" ;;
             zepharo) SRC_TAG="ZEPHARO" ;;
             zephyr) SRC_TAG="ZEPHYR" ;;
-            topnotch) SRC_TAG="TOPNOTCH" ;;
+            topnotch) SRC_TAG="VENDETTA" ;;
             custom) SRC_TAG="CUSTOM" ;;
             *) SRC_TAG="" ;;
           esac
