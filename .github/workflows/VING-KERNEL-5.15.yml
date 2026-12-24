@@ -9,15 +9,13 @@ on:
   workflow_dispatch:
     inputs:
       kernelSource:
-        description: "Sumber: google-(GKI) = GKI polos | clo-(GKICA) = GKI+CLO | clo-(PURE) = CLO tanpa merge GKI | both-GKI+CLO(GKICA) = GKI + CLO GKICA | both-GKI+CLO(PURE) = GKI + CLO pure (pilih saat flash) | saroj | angel | zepharo / zephyr / topnotch (TopNotchFreaks, Vendetta) | custom"
+        description: "Sumber: google-(GKI) = GKI polos | clo-(PURE) = CLO murni | both-GKI+CLO(PURE) = GKI + CLO pure (pilih saat flash) | saroj | angel | zepharo / zephyr / topnotch (TopNotchFreaks, Vendetta) | custom"
         required: true
         type: choice
         default: "google-(GKI)"
         options:
           - "google-(GKI)"
-          - "clo-(GKICA)"
           - "clo-(PURE)"
-          - "both-GKI+CLO(GKICA)"
           - "both-GKI+CLO(PURE)"
           - "saroj"
           - "angel"
@@ -133,14 +131,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        source: ${{ fromJSON(github.event.inputs.kernelSource == 'both-GKI+CLO(GKICA)' && '["google","clo"]' || github.event.inputs.kernelSource == 'clo-(GKICA)' && '["clo"]' || github.event.inputs.kernelSource == 'both-GKI+CLO(PURE)' && '["google","clo-pure"]' || github.event.inputs.kernelSource == 'clo-(PURE)' && '["clo-pure"]' || github.event.inputs.kernelSource == 'google-(GKI)' && '["google"]' || format('["{0}"]', github.event.inputs.kernelSource)) }}
+        source: ${{ fromJSON(github.event.inputs.kernelSource == 'both-GKI+CLO(PURE)' && '["google","clo-pure"]' || github.event.inputs.kernelSource == 'clo-(PURE)' && '["clo-pure"]' || github.event.inputs.kernelSource == 'google-(GKI)' && '["google"]' || format('["{0}"]', github.event.inputs.kernelSource)) }}
         variant: ${{ fromJSON(github.event.inputs.buildKSU == 'both' && '["noksu","ksu"]' || (github.event.inputs.buildKSU == 'ksu' && '["ksu"]' || '["noksu"]')) }}
     env:
       kernelDir: common_${{ github.event.inputs.kernelDevice || 'gki' }}
       kernelName: common
       WORK_DIR: ${{ github.workspace }}
-      SRC_URL: ${{ (matrix.source == 'google' && 'https://android.googlesource.com/kernel/common') || (matrix.source == 'clo' && 'https://github.com/Codename-riho/Kernel_builder') || (matrix.source == 'clo-pure' && 'https://git.codelinaro.org/clo/la/kernel/msm-5.15.git') || ((matrix.source == 'zepharo' || matrix.source == 'zephyr' || matrix.source == 'topnotch') && 'https://github.com/topnotchfreaks/kernel_msm-5.15') || (matrix.source == 'saroj' && 'https://github.com/saroj-nokia/kernel_xiaomi_sapphire') || (matrix.source == 'angel' && 'https://github.com/The-Angel-Place-Sapphire/kernel_xiaomi_sapphire') || github.event.inputs.kernelSourceURL }}
-      SRC_BRANCH: ${{ (matrix.source == 'google' && 'android13-5.15-lts') || (matrix.source == 'clo' && 'GKICA') || (matrix.source == 'zepharo' && 'zepharo') || (matrix.source == 'zephyr' && 'zephyr') || (matrix.source == 'topnotch' && 'topnotchfreaks') || (matrix.source == 'clo-pure' && 'kernel.lnx.5.15.r1-rel') || ((matrix.source == 'saroj' || matrix.source == 'angel') && 'lineage-23.2') || '' }}
+      SRC_URL: ${{ (matrix.source == 'google' && 'https://android.googlesource.com/kernel/common') || (matrix.source == 'clo-pure' && 'https://git.codelinaro.org/clo/la/kernel/msm-5.15.git') || ((matrix.source == 'zepharo' || matrix.source == 'zephyr' || matrix.source == 'topnotch') && 'https://github.com/topnotchfreaks/kernel_msm-5.15') || (matrix.source == 'saroj' && 'https://github.com/saroj-nokia/kernel_xiaomi_sapphire') || (matrix.source == 'angel' && 'https://github.com/The-Angel-Place-Sapphire/kernel_xiaomi_sapphire') || github.event.inputs.kernelSourceURL }}
+      SRC_BRANCH: ${{ (matrix.source == 'google' && 'android13-5.15-lts') || (matrix.source == 'zepharo' && 'zepharo') || (matrix.source == 'zephyr' && 'zephyr') || (matrix.source == 'topnotch' && 'topnotchfreaks') || (matrix.source == 'clo-pure' && 'kernel.lnx.5.15.r1-rel') || ((matrix.source == 'saroj' || matrix.source == 'angel') && 'lineage-23.2') || '' }}
 
     steps:
       - name: "🧪 Validasi input (kernelName, source & root)"
@@ -263,13 +261,13 @@ jobs:
           fi
 
       - name: "🩹 GKI/CLO Fixup"
-        if: ${{ matrix.source == 'google' || matrix.source == 'clo' || matrix.source == 'clo-pure' }}
+        if: ${{ matrix.source == 'google' || matrix.source == 'clo-pure' }}
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         run: |
           set -euo pipefail
           P="$RUNNER_TEMP/gki-fixup.patch"
           curl -fsSL --retry 3 -o "$P" https://raw.githubusercontent.com/Codename-riho/Kernel_builder/refs/heads/Builders/.github/Patches/0001-gki-fixup.patch
-          echo "4ad63e51d2745b26224edd8c7be79788cbcb0db8da39202bbaa6183b185f85c5  $P" | sha256sum -c - || { echo "[ERROR] Patch fixup GKICA berubah, cek ulang isinya"; exit 1; }
+          echo "4ad63e51d2745b26224edd8c7be79788cbcb0db8da39202bbaa6183b185f85c5  $P" | sha256sum -c - || { echo "[ERROR] Patch fixup GKI/CLO berubah, cek ulang isinya"; exit 1; }
           if patch -p1 -R --dry-run -s -f < "$P" >/dev/null 2>&1; then
             echo "[OK] Fixup sudah ada di source"
           else
@@ -1593,8 +1591,6 @@ jobs:
           ZIP_BASE=$(printf '%s' "$NAME" | LC_ALL=C tr -cd 'A-Za-z0-9._-')
           [ -n "$ZIP_BASE" ] || ZIP_BASE="Kernel"
           case "$IN_SOURCE" in
-            "both-GKI+CLO(GKICA)") SOURCES="google clo" ;;
-            "clo-(GKICA)") SOURCES="clo" ;;
             "both-GKI+CLO(PURE)") SOURCES="google clo-pure" ;;
             "clo-(PURE)") SOURCES="clo-pure" ;;
             "google-(GKI)") SOURCES="google" ;;
@@ -1692,7 +1688,7 @@ jobs:
             || { echo "[ERROR] Struktur anykernel.sh berubah, menu tidak bisa dipasang"; exit 1; }
           ASK_SRC=0; ASK_VAR=0; DEF_VAR=${VARIANTS%% *}
           ALT=${SOURCES##* }
-          case "$ALT" in clo-pure) ALT_NAME="CLO Pure" ;; *) ALT_NAME="CLO GKICA" ;; esac
+          case "$ALT" in clo-pure) ALT_NAME="CLO Pure" ;; *) ALT_NAME="$ALT" ;; esac
           case "$IN_SOURCE" in both-*) ASK_SRC=1 ;; esac
           [ "$IN_VARIANT" = "both" ] && ASK_VAR=1
           LINE=""
@@ -1716,13 +1712,7 @@ jobs:
             case "$s" in
               google)
                 credit "Google (AOSP): Android Common Kernel / GKI source"
-                case " $SOURCES " in *" clo"*) ;; *) credit "belowzeroiq: gki fixup patch" ;; esac ;;
-              clo)
-                credit "Codename-riho: GKICA merged source"
-                credit "Qualcomm / CodeLinaro: CLO code"
-                credit "Xiaomi: vendor changes in GKICA"
-                credit "Google (AOSP): GKI base"
-                credit "belowzeroiq: gki fixup patch" ;;
+                case " $SOURCES " in *" clo-pure"*) ;; *) credit "belowzeroiq: gki fixup patch" ;; esac ;;
               clo-pure)
                 credit "Qualcomm / CodeLinaro: CLO msm-5.15 source"
                 credit "belowzeroiq: gki fixup patch" ;;
@@ -1766,7 +1756,6 @@ jobs:
               I="parts/kernel-$s-${VARIANTS%% *}/info.env"
               case "$s" in
                 google) LABEL="Google (GKI)" ;;
-                clo) LABEL="GKICA (Codename-riho)" ;;
                 clo-pure) LABEL="CLO Pure" ;;
                 saroj|angel) LABEL="Angel (sapphire)" ;;
                 zepharo) LABEL="Zepharo (TopNotchFreaks)" ;;
@@ -1830,9 +1819,7 @@ jobs:
           rm -rf AnyKernel3/.git AnyKernel3/README.md
           case "$IN_SOURCE" in
             "google-(GKI)") SRC_TAG="GKI" ;;
-            "clo-(GKICA)") SRC_TAG="CLO-GKICA" ;;
             "clo-(PURE)") SRC_TAG="CLO-PURE" ;;
-            "both-GKI+CLO(GKICA)") SRC_TAG="GKI+CLO-GKICA" ;;
             "both-GKI+CLO(PURE)") SRC_TAG="GKI+CLO-PURE" ;;
             saroj) SRC_TAG="SAROJ" ;;
             angel) SRC_TAG="ANGEL" ;;
