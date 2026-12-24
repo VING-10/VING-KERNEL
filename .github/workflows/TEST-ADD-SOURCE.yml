@@ -977,11 +977,17 @@ jobs:
             perl -0pi -e 's/(\terror = vfs_getattr\(&path, stat, request_mask, flags\);\n)\tif \(error\)\n\t\tgoto out_path;\n/$1/' fs/stat.c
             STAT_ADAPT=1
           fi
+          # zephyr/topnotch lebih lama: baris include ini belum ada, jadi dipinjamkan agar patch cocok
+          ADD_BLK=0; ADD_MM=0
+          if ! grep -q '<trace/hooks/blk.h>' fs/namespace.c; then sed -i '/^#include "internal.h"$/a #include <trace/hooks/blk.h>' fs/namespace.c; ADD_BLK=1; fi
+          if ! grep -q '<trace/hooks/mm.h>' fs/proc/task_mmu.c; then sed -i '/^#include <linux\/pkeys.h>$/a #include <trace/hooks/mm.h>' fs/proc/task_mmu.c; ADD_MM=1; fi
           if ! patch -p1 --no-backup-if-mismatch < "$PATCH"; then
             echo "[ERROR] Patch SUSFS gagal. Hunk yang ditolak:"
             for r in $(find . -name '*.rej' | sort); do echo "----- $r"; cat "$r"; done
             exit 1
           fi
+          [ "$ADD_BLK" = 1 ] && sed -i '/^#include <trace\/hooks\/blk.h>$/d' fs/namespace.c
+          [ "$ADD_MM" = 1 ] && sed -i '/^#include <trace\/hooks\/mm.h>$/d' fs/proc/task_mmu.c
           if [ "$STAT_ADAPT" = 1 ]; then
             perl -0pi -e 's/(\terror = vfs_getattr\(&path, stat, request_mask, flags\);\n)/$1\tif (error)\n\t\tgoto out_path;\n/' fs/stat.c
             perl -0ne "$STAT_CHECK" fs/stat.c || { echo "[ERROR] Cek error vfs_getattr gagal dikembalikan"; exit 1; }
@@ -1040,16 +1046,26 @@ jobs:
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         run: |
           set -euo pipefail
-          PATCH_REF=70c394f16d82b0f85a4f07617630d82dde6d203c
-          PATCH_SHA=436c4e5a6e9cdc137e9e7440f1ef3a12d8b96f8dea58720f8c2ef861230dbdff
-          PATCH_FILE="$RUNNER_TEMP/bbr3.patch"
-          PATCH_URL="https://raw.githubusercontent.com/WildKernels/kernel_patches/${PATCH_REF}/common/bbrv3/0001-net-tcp-backport-BBRv3-to-android13-5.15-lts.patch"
-          curl -fsSL "$PATCH_URL" -o "$PATCH_FILE" || { echo "[ERROR] Gagal unduh patch BBRv3"; exit 1; }
-          echo "$PATCH_SHA  $PATCH_FILE" | sha256sum -c - || { echo "[ERROR] Checksum patch BBRv3 tidak cocok"; exit 1; }
-          if ! patch -p1 --no-backup-if-mismatch --forward --batch < "$PATCH_FILE"; then
-            echo "[ERROR] Patch BBRv3 gagal. Hunk yang ditolak:"
-            for r in $(find . -name '*.rej' | sort); do echo "----- $r"; cat "$r"; done
-            exit 1
+          if [ -f net/ipv4/tcp_bbr3.c ]; then
+            echo "[OK] BBRv3 sudah ada di source, patch dilewati"
+          else
+            PATCH_REF=70c394f16d82b0f85a4f07617630d82dde6d203c
+            PATCH_SHA=436c4e5a6e9cdc137e9e7440f1ef3a12d8b96f8dea58720f8c2ef861230dbdff
+            PATCH_FILE="$RUNNER_TEMP/bbr3.patch"
+            PATCH_URL="https://raw.githubusercontent.com/WildKernels/kernel_patches/${PATCH_REF}/common/bbrv3/0001-net-tcp-backport-BBRv3-to-android13-5.15-lts.patch"
+            curl -fsSL "$PATCH_URL" -o "$PATCH_FILE" || { echo "[ERROR] Gagal unduh patch BBRv3"; exit 1; }
+            echo "$PATCH_SHA  $PATCH_FILE" | sha256sum -c - || { echo "[ERROR] Checksum patch BBRv3 tidak cocok"; exit 1; }
+            # zephyr/topnotch: inet_diag.h sudah memuat field BBRv3, jadi bagian itu dibuang dari patch
+            if grep -q 'bbr_version' include/uapi/linux/inet_diag.h; then
+              awk '/^diff --git /{skip = /include\/uapi\/linux\/inet_diag\.h/} !skip' "$PATCH_FILE" > "$PATCH_FILE.tmp"
+              mv "$PATCH_FILE.tmp" "$PATCH_FILE"
+              echo "[OK] inet_diag.h sudah berisi BBRv3, bagian itu dilewati"
+            fi
+            if ! patch -p1 --no-backup-if-mismatch --forward --batch < "$PATCH_FILE"; then
+              echo "[ERROR] Patch BBRv3 gagal. Hunk yang ditolak:"
+              for r in $(find . -name '*.rej' | sort); do echo "----- $r"; cat "$r"; done
+              exit 1
+            fi
           fi
           test -f net/ipv4/tcp_bbr3.c || { echo "[ERROR] tcp_bbr3.c tidak ada setelah patch"; exit 1; }
           CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
