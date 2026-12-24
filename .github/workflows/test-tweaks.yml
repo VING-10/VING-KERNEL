@@ -122,10 +122,10 @@ on:
           - "thin"
           - "full"
       extraTweaks:
-        description: "Extra tweaks: faster deepsleep, clear_page, wakeup alarm, F2FS congestion/fsync, int_sqrt"
+        description: "Extra tweaks: deepsleep, clear_page, wakeup/s2idle, F2FS, int_sqrt, optimasi memori, kurangi spam log"
         required: true
         type: choice
-        default: "yes"
+        default: "no"
         options:
           - "yes"
           - "no"
@@ -1165,7 +1165,11 @@ jobs:
             grep -q 'sleep_usecs = USEC_PER_MSEC / 2;' "$F" && grep -q 'sleep_usecs < 2 \* USEC_PER_MSEC' "$F" \
               || { echo "::error::Faster deepsleep tidak terpasang"; exit 1; }
             apply e11f2c866611
-            for t in minimise_wakeup_time f2fs_reduce_congestion f2fs_enlarge_min_fsync_blocks int_sqrt; do
+            # avoid_extra_s2idle butuh baris suspend_abort_fs_sync() dibuang dulu (cara KonekoKernel)
+            sed -i '/^void pm_system_wakeup(void)/,/^}/{/suspend_abort_fs_sync();/d}' drivers/base/power/wakeup.c
+            for t in minimise_wakeup_time f2fs_reduce_congestion f2fs_enlarge_min_fsync_blocks int_sqrt \
+                     avoid_extra_s2idle_wake_attempts mem_opt_prefetch \
+                     file_struct_8bytes_align silence_irq_cpu_logspam silence_system_logspam; do
               curl -fsSL --retry 3 "https://raw.githubusercontent.com/WildKernels/kernel_patches/b261b9ed5404280df2fe545f0d7dc07d5852290e/common/$t.patch" -o /tmp/tweak.patch
               patch -p1 -N --fuzz=3 --dry-run < /tmp/tweak.patch >/dev/null || { echo "::error::Patch $t tidak cocok dengan source ini"; exit 1; }
               patch -p1 -N --fuzz=3 --no-backup-if-mismatch < /tmp/tweak.patch
@@ -1764,7 +1768,7 @@ jobs:
           if [ "$IN_EXTRA" = "yes" ]; then
             credit "belowzeroiq: faster deepsleep"
             credit "Sultan Alsawaf: clear_page alignment"
-            credit "WildKernels: wakeup, F2FS, int_sqrt patches"
+            credit "WildKernels: wakeup, F2FS, memory, int_sqrt, logspam patches"
           fi
           credit "osm0sis: AnyKernel3"
           credit "showdo / vc-teahouse: Baseband-guard"
