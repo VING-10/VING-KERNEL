@@ -1149,8 +1149,9 @@ jobs:
           echo "[OK] Config tambahan ditulis ke defconfig"
 
       - name: "🧪 Extra tweaks"
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         run: |
-          cd "${{ env.kernelName }}"
+          set -euo pipefail
           apply() {
             curl -fsSL --retry 3 "https://github.com/topnotchfreaks/kernel_msm-5.15/commit/$1.patch" -o /tmp/tweak.patch
             patch -p1 -N --fuzz=3 --dry-run < /tmp/tweak.patch >/dev/null || { echo "::error::Patch $1 tidak cocok dengan source ini"; exit 1; }
