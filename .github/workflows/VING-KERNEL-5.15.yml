@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       kernelSource:
-        description: "Sumber: google-(GKI) = GKI polos | clo-(PURE) = CLO murni | both-GKI+CLO(PURE) = GKI + CLO pure (pilih saat flash) | saroj | angel | zepharo / zephyr / topnotch (TopNotchFreaks, Vendetta) | custom"
+        description: "Sumber: google-(GKI) = GKI polos | clo-(PURE) = CLO murni | both-GKI+CLO(PURE) = GKI + CLO pure (pilih saat flash) | saroj | angel | custom"
         required: true
         type: choice
         default: "google-(GKI)"
@@ -19,9 +19,6 @@ on:
           - "both-GKI+CLO(PURE)"
           - "saroj"
           - "angel"
-          - "zepharo"
-          - "zephyr"
-          - "topnotch"
           - "custom"
       kernelSourceURL:
         description: "URL repo kernel (hanya dipakai jika kernelSource = custom)"
@@ -137,8 +134,8 @@ jobs:
       kernelDir: common_${{ github.event.inputs.kernelDevice || 'gki' }}
       kernelName: common
       WORK_DIR: ${{ github.workspace }}
-      SRC_URL: ${{ (matrix.source == 'google' && 'https://android.googlesource.com/kernel/common') || (matrix.source == 'clo-pure' && 'https://git.codelinaro.org/clo/la/kernel/msm-5.15.git') || ((matrix.source == 'zepharo' || matrix.source == 'zephyr' || matrix.source == 'topnotch') && 'https://github.com/topnotchfreaks/kernel_msm-5.15') || (matrix.source == 'saroj' && 'https://github.com/saroj-nokia/kernel_xiaomi_sapphire') || (matrix.source == 'angel' && 'https://github.com/The-Angel-Place-Sapphire/kernel_xiaomi_sapphire') || github.event.inputs.kernelSourceURL }}
-      SRC_BRANCH: ${{ (matrix.source == 'google' && 'android13-5.15-lts') || (matrix.source == 'zepharo' && 'zepharo') || (matrix.source == 'zephyr' && 'zephyr') || (matrix.source == 'topnotch' && 'topnotchfreaks') || (matrix.source == 'clo-pure' && 'kernel.lnx.5.15.r1-rel') || ((matrix.source == 'saroj' || matrix.source == 'angel') && 'lineage-23.2') || '' }}
+      SRC_URL: ${{ (matrix.source == 'google' && 'https://android.googlesource.com/kernel/common') || (matrix.source == 'clo-pure' && 'https://git.codelinaro.org/clo/la/kernel/msm-5.15.git') || (matrix.source == 'saroj' && 'https://github.com/saroj-nokia/kernel_xiaomi_sapphire') || (matrix.source == 'angel' && 'https://github.com/The-Angel-Place-Sapphire/kernel_xiaomi_sapphire') || github.event.inputs.kernelSourceURL }}
+      SRC_BRANCH: ${{ (matrix.source == 'google' && 'android13-5.15-lts') || (matrix.source == 'clo-pure' && 'kernel.lnx.5.15.r1-rel') || ((matrix.source == 'saroj' || matrix.source == 'angel') && 'lineage-23.2') || '' }}
 
     steps:
       - name: "🧪 Validasi input (kernelName, source & root)"
@@ -975,7 +972,7 @@ jobs:
             perl -0pi -e 's/(\terror = vfs_getattr\(&path, stat, request_mask, flags\);\n)\tif \(error\)\n\t\tgoto out_path;\n/$1/' fs/stat.c
             STAT_ADAPT=1
           fi
-          # zephyr/topnotch lebih lama: baris include ini belum ada, jadi dipinjamkan agar patch cocok
+          # Source yang lebih lama: baris include ini belum ada, jadi dipinjamkan agar patch cocok
           ADD_BLK=0; ADD_MM=0
           if ! grep -q '<trace/hooks/blk.h>' fs/namespace.c; then sed -i '/^#include "internal.h"$/a #include <trace/hooks/blk.h>' fs/namespace.c; ADD_BLK=1; fi
           if ! grep -q '<trace/hooks/mm.h>' fs/proc/task_mmu.c; then sed -i '/^#include <linux\/pkeys.h>$/a #include <trace/hooks/mm.h>' fs/proc/task_mmu.c; ADD_MM=1; fi
@@ -1056,7 +1053,7 @@ jobs:
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         run: |
           set -euo pipefail
-          # Source TopNotchFreaks mengisi config.gz dari defconfig stock, sehingga tickrate terbaca 300
+          # Sebagian source mengisi config.gz dari defconfig stock, sehingga tickrate terbaca 300
           if grep -qE '^\$\(obj\)/config_data: arch/' kernel/Makefile; then
             sed -i -E 's|^(\$\(obj\)/config_data:) arch/[^ ]+|\1 $(KCONFIG_CONFIG)|' kernel/Makefile
             grep -qF '$(obj)/config_data: $(KCONFIG_CONFIG) FORCE' kernel/Makefile || { echo "[ERROR] Gagal memperbaiki kernel/Makefile"; exit 1; }
@@ -1079,7 +1076,7 @@ jobs:
             PATCH_URL="https://raw.githubusercontent.com/WildKernels/kernel_patches/${PATCH_REF}/common/bbrv3/0001-net-tcp-backport-BBRv3-to-android13-5.15-lts.patch"
             curl -fsSL "$PATCH_URL" -o "$PATCH_FILE" || { echo "[ERROR] Gagal unduh patch BBRv3"; exit 1; }
             echo "$PATCH_SHA  $PATCH_FILE" | sha256sum -c - || { echo "[ERROR] Checksum patch BBRv3 tidak cocok"; exit 1; }
-            # zephyr/topnotch: inet_diag.h sudah memuat field BBRv3, jadi bagian itu dibuang dari patch
+            # Sebagian source: inet_diag.h sudah memuat field BBRv3, jadi bagian itu dibuang dari patch
             if grep -q 'bbr_version' include/uapi/linux/inet_diag.h; then
               awk '/^diff --git /{skip = /include\/uapi\/linux\/inet_diag\.h/} !skip' "$PATCH_FILE" > "$PATCH_FILE.tmp"
               mv "$PATCH_FILE.tmp" "$PATCH_FILE"
@@ -1716,8 +1713,6 @@ jobs:
               clo-pure)
                 credit "Qualcomm / CodeLinaro: CLO msm-5.15 source"
                 credit "belowzeroiq: gki fixup patch" ;;
-              zepharo|zephyr|topnotch)
-                credit "TopNotchFreaks: kernel source (zepharo/zephyr/topnotchfreaks (Vendetta))" ;;
               saroj)
                 credit "Angel (The-Angel-Place-Sapphire): kernel source"
                 credit "saroj-nokia: kernel fork"
@@ -1758,9 +1753,6 @@ jobs:
                 google) LABEL="Google (GKI)" ;;
                 clo-pure) LABEL="CLO Pure" ;;
                 saroj|angel) LABEL="Angel (sapphire)" ;;
-                zepharo) LABEL="Zepharo (TopNotchFreaks)" ;;
-                zephyr) LABEL="Zephyr (TopNotchFreaks)" ;;
-                topnotch) LABEL="TopNotchFreaks (Vendetta)" ;;
                 *) LABEL="Custom" ;;
               esac
               if [ "$ASK_SRC" = 1 ]; then echo "if [ \"\$VING_SRC\" = $s ]; then" >> "$UI"; fi
@@ -1823,9 +1815,6 @@ jobs:
             "both-GKI+CLO(PURE)") SRC_TAG="GKI+CLO-PURE" ;;
             saroj) SRC_TAG="SAROJ" ;;
             angel) SRC_TAG="ANGEL" ;;
-            zepharo) SRC_TAG="ZEPHARO" ;;
-            zephyr) SRC_TAG="ZEPHYR" ;;
-            topnotch) SRC_TAG="VENDETTA" ;;
             custom) SRC_TAG="CUSTOM" ;;
             *) SRC_TAG="" ;;
           esac
