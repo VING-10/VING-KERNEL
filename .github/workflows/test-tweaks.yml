@@ -1,4 +1,4 @@
-name: "test-tweaks"
+name: "VING-KERNEL-BUILDER-5.15"
 
 env:
   OUT_DIR: "out"
@@ -40,6 +40,7 @@ on:
           - "100Hz"
           - "250Hz"
           - "300Hz"
+          - "350Hz"
           - "500Hz"
           - "1000Hz"
       optimizationLevel:
@@ -120,28 +121,11 @@ on:
         options:
           - "thin"
           - "full"
-
-      fasterSleep:
-        description: "Faster deepsleep: freeze task lebih cepat sebelum suspend (eksperimen)"
-        required: true
-        type: choice
-        default: "yes"
-        options:
-          - "yes"
-          - "no"
-      clearPageAlign:
-        description: "Ratakan clear_page() 16 byte (optimasi mikro)"
-        required: true
-        type: choice
-        default: "yes"
-        options:
-          - "yes"
-          - "no"
       extraTweaks:
-        description: "Tweak WildKernels: wakeup alarm, F2FS congestion/fsync, int_sqrt (eksperimen)"
+        description: "Extra tweaks: faster deepsleep, clear_page, wakeup alarm, F2FS congestion/fsync, int_sqrt"
         required: true
         type: choice
-        default: "no"
+        default: "yes"
         options:
           - "yes"
           - "no"
@@ -1164,7 +1148,7 @@ jobs:
           fi
           echo "[OK] Config tambahan ditulis ke defconfig"
 
-      - name: "🧪 Tweak opsional TopNotch (sleep, clear_page, extra)"
+      - name: "🧪 Extra tweaks"
         run: |
           cd "${{ env.kernelName }}"
           apply() {
@@ -1173,15 +1157,13 @@ jobs:
             patch -p1 -N --fuzz=3 --no-backup-if-mismatch < /tmp/tweak.patch
           }
           # Hanya bagian jeda cek ulang dari 3428cbbb2a69; timeout freeze bawaan dibiarkan
-          if [ "${{ github.event.inputs.fasterSleep }}" = "yes" ]; then
+          if [ "${{ github.event.inputs.extraTweaks }}" = "yes" ]; then
             F=kernel/power/process.c
             sed -i -e 's|int sleep_usecs = USEC_PER_MSEC;|int sleep_usecs = USEC_PER_MSEC / 2;|' \
                    -e 's|sleep_usecs < 8 \* USEC_PER_MSEC|sleep_usecs < 2 * USEC_PER_MSEC|' "$F"
             grep -q 'sleep_usecs = USEC_PER_MSEC / 2;' "$F" && grep -q 'sleep_usecs < 2 \* USEC_PER_MSEC' "$F" \
               || { echo "::error::Faster deepsleep tidak terpasang"; exit 1; }
-          fi
-          if [ "${{ github.event.inputs.clearPageAlign }}" = "yes" ]; then apply e11f2c866611; fi
-          if [ "${{ github.event.inputs.extraTweaks }}" = "yes" ]; then
+            apply e11f2c866611
             for t in minimise_wakeup_time f2fs_reduce_congestion f2fs_enlarge_min_fsync_blocks int_sqrt; do
               curl -fsSL --retry 3 "https://raw.githubusercontent.com/WildKernels/kernel_patches/b261b9ed5404280df2fe545f0d7dc07d5852290e/common/$t.patch" -o /tmp/tweak.patch
               patch -p1 -N --fuzz=3 --dry-run < /tmp/tweak.patch >/dev/null || { echo "::error::Patch $t tidak cocok dengan source ini"; exit 1; }
@@ -1206,12 +1188,12 @@ jobs:
           TICK="${{ github.event.inputs.tickRate }}"
           if [ "$TICK" != "default" ]; then
             HZ="${TICK%Hz}"
-            # Kernel 5.15 tidak punya pilihan 500Hz, jadi ditambahkan ke Kconfig.hz
-            if [ "$HZ" = "500" ] && ! grep -q 'config HZ_500' kernel/Kconfig.hz; then
-              sed -i '/^[[:space:]]*config HZ_1000$/i\	config HZ_500\n\t\tbool "500 HZ"\n' kernel/Kconfig.hz
-              sed -i '/default 1000 if HZ_1000/i\	default 500 if HZ_500' kernel/Kconfig.hz
-              grep -q 'config HZ_500' kernel/Kconfig.hz && grep -q 'default 500 if HZ_500' kernel/Kconfig.hz \
-                || { echo "[ERROR] Patch HZ_500 gagal"; exit 1; }
+            # Kernel 5.15 tidak punya pilihan 350Hz dan 500Hz, jadi ditambahkan ke Kconfig.hz
+            if { [ "$HZ" = "350" ] || [ "$HZ" = "500" ]; } && ! grep -q "config HZ_${HZ}$" kernel/Kconfig.hz; then
+              sed -i "/^[[:space:]]*config HZ_1000$/i\\	config HZ_${HZ}\\n\\t\\tbool \"${HZ} HZ\"\\n" kernel/Kconfig.hz
+              sed -i "/default 1000 if HZ_1000/i\\	default ${HZ} if HZ_${HZ}" kernel/Kconfig.hz
+              grep -q "config HZ_${HZ}$" kernel/Kconfig.hz && grep -q "default ${HZ} if HZ_${HZ}" kernel/Kconfig.hz \
+                || { echo "[ERROR] Patch HZ_${HZ} gagal"; exit 1; }
             fi
             sed -i -E '/^(# )?CONFIG_HZ(_[0-9]+)?[= ]/d' "$CONFIG_FILE"
             cat >> "$CONFIG_FILE" << EOF
@@ -1621,6 +1603,7 @@ jobs:
       IN_NAME: ${{ github.event.inputs.kernelName }}
       IN_SOURCE: ${{ github.event.inputs.kernelSource }}
       IN_VARIANT: ${{ github.event.inputs.buildKSU }}
+      IN_EXTRA: ${{ github.event.inputs.extraTweaks }}
     steps:
       - name: "📥 Download Image"
         uses: actions/download-artifact@v7
@@ -1777,6 +1760,11 @@ jobs:
           credit "Zepharo / topnotchfreaks: kernel builder"
           credit "Codename-riho: mentor and workflow code cleanup"
           credit "Sultan Alsawaf / belowzeroiq: localversion patches"
+          if [ "$IN_EXTRA" = "yes" ]; then
+            credit "belowzeroiq: faster deepsleep"
+            credit "Sultan Alsawaf: clear_page alignment"
+            credit "WildKernels: wakeup, F2FS, int_sqrt patches"
+          fi
           credit "osm0sis: AnyKernel3"
           credit "showdo / vc-teahouse: Baseband-guard"
           if [ -n "$KSU_HASH" ]; then credit "$ROOT_CREDIT"; echo "Root: $ROOT_URL" >> AnyKernel3/CREDITS.txt; fi
@@ -1855,6 +1843,7 @@ jobs:
             [ "$BBR3" = "yes" ] && echo "BBRv3: https://github.com/google/bbr (backport: https://github.com/WildKernels/kernel_patches)"
             echo "Mentor / code cleanup: https://github.com/Codename-riho"
             echo "Localversion patches: https://github.com/topnotchfreaks/kernel_patches"
+            [ "$IN_EXTRA" = "yes" ] && echo "Extra tweaks: https://github.com/topnotchfreaks/kernel_msm-5.15 , https://github.com/WildKernels/kernel_patches"
             echo "License: GPLv2"
           } >> AnyKernel3/CREDITS.txt
           sh -n AnyKernel3/anykernel.sh
