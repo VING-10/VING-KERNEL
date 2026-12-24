@@ -1,4 +1,4 @@
-name: "TEST-500"
+name: "TEST-TEST-500"
 
 env:
   OUT_DIR: "out"
@@ -259,8 +259,8 @@ jobs:
             exit 1
           fi
 
-      - name: "🩹 Fixup CLO"
-        if: ${{ matrix.source == 'clo' || matrix.source == 'clo-pure' }}
+      - name: "🩹 GKI/CLO Fixup"
+        if: ${{ matrix.source == 'google' || matrix.source == 'clo' || matrix.source == 'clo-pure' }}
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         run: |
           set -euo pipefail
@@ -1599,8 +1599,11 @@ jobs:
           sed -i "s/^kernel.string=.*/kernel.string=${NAME} Kernel/" AnyKernel3/anykernel.sh
           sed -i '/^device\.name[0-9]*=/d' AnyKernel3/anykernel.sh
           sed -i 's/^do\.devicecheck=.*/do.devicecheck=1\ndevice.name1=sapphire\ndevice.name2=sapphiren/' AnyKernel3/anykernel.sh
-          sed -i 's/^supported\.versions=.*/supported.versions=16 - 17/' AnyKernel3/anykernel.sh
-          grep -qx 'supported.versions=16 - 17' AnyKernel3/anykernel.sh || { echo "[ERROR] supported.versions tidak ditemukan"; exit 1; }
+          # saroj/angel (source lineage) = 16-17, selain itu 13-17
+          case "$IN_SOURCE" in saroj|angel) ANDROID_VER="16-17" ;; *) ANDROID_VER="13-17" ;; esac
+          sed -i "s/^supported\.versions=.*/supported.versions=$ANDROID_VER/" AnyKernel3/anykernel.sh
+          grep -qx "supported.versions=$ANDROID_VER" AnyKernel3/anykernel.sh || { echo "[ERROR] supported.versions tidak ditemukan"; exit 1; }
+          echo "[OK] Android yang didukung: $ANDROID_VER"
           cat > AnyKernel3/choose_kernel.sh << 'EOS'
           ask_key() {
             KEY=""
@@ -1666,7 +1669,9 @@ jobs:
             URL=$(val "$I" SRC_URL); BR=$(val "$I" SRC_BRANCH); VER=$(val "$I" SRC_VERSION)
             SRC_LINES="${SRC_LINES}Source $s: $URL (branch: ${BR:-default}, Linux ${VER:-?})"$'\n'
             case "$s" in
-              google) credit "Google (AOSP): Android Common Kernel / GKI source" ;;
+              google)
+                credit "Google (AOSP): Android Common Kernel / GKI source"
+                case " $SOURCES " in *" clo"*) ;; *) credit "belowzeroiq: gki fixup patch" ;; esac ;;
               clo)
                 credit "Codename-riho: GKICA merged source"
                 credit "Qualcomm / CodeLinaro: CLO code"
