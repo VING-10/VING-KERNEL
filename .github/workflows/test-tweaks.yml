@@ -124,7 +124,7 @@ on:
           - "thin"
           - "full"
       extraTweaks:
-        description: "Extra tweaks: deepsleep, clear_page, wakeup/s2idle, F2FS, optimasi memori, kurangi spam log, Unicode fix, SBalance"
+        description: "Extra tweaks: deepsleep, clear_page, wakeup/s2idle, F2FS, optimasi memori, kurangi spam log, Unicode fix, SBalance, Lazy RCU"
         required: true
         type: choice
         default: "no"
@@ -1208,6 +1208,26 @@ jobs:
           sed -i -E '/^(# )?CONFIG_IRQ_SBALANCE[= ]/d' "$CONFIG_FILE"
           echo "CONFIG_IRQ_SBALANCE=y" >> "$CONFIG_FILE"
 
+      - name: "💤 Lazy RCU (bagian extraTweaks)"
+        if: ${{ github.event.inputs.extraTweaks == 'yes' }}
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        run: |
+          set -euo pipefail
+          grep -q '^config RCU_LAZY$' kernel/rcu/Kconfig || { echo "::error::Source ini belum punya RCU_LAZY, jalankan ulang dengan extraTweaks=no"; exit 1; }
+          CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
+          sed -i -E '/^(# )?CONFIG_(RCU_EXPERT|RCU_NOCB_CPU|RCU_LAZY|RCU_LAZY_DEFAULT_OFF)[= ]/d' "$CONFIG_FILE"
+          printf '%s\n' CONFIG_RCU_EXPERT=y CONFIG_RCU_NOCB_CPU=y CONFIG_RCU_LAZY=y '# CONFIG_RCU_LAZY_DEFAULT_OFF is not set' >> "$CONFIG_FILE"
+          # Lazy RCU baru bekerja kalau callback semua CPU di-offload
+          if ! grep -q '^CONFIG_CMDLINE=.*rcu_nocbs=' "$CONFIG_FILE"; then
+            if grep -q '^CONFIG_CMDLINE="' "$CONFIG_FILE"; then
+              sed -i 's/^\(CONFIG_CMDLINE=".*\)"$/\1 rcu_nocbs=all"/' "$CONFIG_FILE"
+            else
+              printf '%s\n' 'CONFIG_CMDLINE="rcu_nocbs=all"' 'CONFIG_CMDLINE_EXTEND=y' >> "$CONFIG_FILE"
+            fi
+          fi
+          grep -q '^CONFIG_CMDLINE=.*rcu_nocbs=' "$CONFIG_FILE" || { echo "::error::rcu_nocbs tidak masuk CMDLINE"; exit 1; }
+          echo "[OK] Lazy RCU disiapkan"
+
       - name: "⚙️ Configure kernel"
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         run: |
@@ -1487,6 +1507,12 @@ jobs:
             grep '^CONFIG_LSM=' "$CFG" | grep -q baseband_guard || fail "baseband_guard tidak ada di CONFIG_LSM"
           fi
           OPT="${{ github.event.inputs.optimizationLevel }}"
+          if [ "${{ github.event.inputs.extraTweaks }}" = "yes" ]; then
+            [ -n "$CFG" ] && grep -q '^CONFIG_RCU_LAZY=y' "$CFG" || fail "CONFIG_RCU_LAZY tidak aktif di .config"
+            grep -q '^CONFIG_RCU_LAZY_DEFAULT_OFF=y' "$CFG" && fail "Lazy RCU masih default OFF"
+            grep -q '^CONFIG_CMDLINE=.*rcu_nocbs=' "$CFG" || fail "rcu_nocbs tidak ada di CMDLINE"
+            echo "[OK] Lazy RCU aktif"
+          fi
           if [ "$OPT" = "O3" ]; then
             [ -n "$CFG" ] && grep -q '^CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3=y' "$CFG" \
               || fail "CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3=y tidak ada di .config"
@@ -1809,6 +1835,7 @@ jobs:
             credit "WildKernels: kumpulan patch tweaks dan Unicode bypass fix"
             credit "Sultan Alsawaf: SBalance IRQ balancer"
           fi
+          [ "${{ github.event.inputs.extraTweaks }}" = "yes" ] && credit "chickendrop89 (ChicKernel): referensi Lazy RCU"
           credit "osm0sis: AnyKernel3"
           credit "showdo / vc-teahouse: Baseband-guard"
           if [ -n "$KSU_HASH" ]; then credit "$ROOT_CREDIT"; echo "Root: $ROOT_URL" >> AnyKernel3/CREDITS.txt; fi
