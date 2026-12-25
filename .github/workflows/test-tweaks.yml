@@ -89,7 +89,7 @@ on:
           - "yes"
           - "no"
       clangProvider:
-        description: "Sumber Clang (slimllvm = Slim LLVM resmi kernel.org, versi stabil terbaru)"
+        description: "Sumber Clang (slimllvm = Slim LLVM resmi kernel.org, versi stabil terbaru; doze = Doze Clang v040425; custom = isi link arsip di clangOption, nama terbaca otomatis)"
         required: true
         type: choice
         default: "aosp"
@@ -100,6 +100,8 @@ on:
           - "zyc"
           - "weebx"
           - "slimllvm"
+          - "doze"
+          - "custom"
       clangOption:
         description: "Opsi tambahan Clang, pisah spasi: nama-branch (AOSP, mis. main) | clang-rNNNN (revisi AOSP) | https://... (URL arsip .tar.gz/.tar.zst untuk provider non-AOSP). Kosong = otomatis"
         required: false
@@ -499,6 +501,14 @@ jobs:
                 fi
                 echo "ℹ️ Slim LLVM URL: ${DEFAULT_URL}"
                 ;;
+              doze)
+                CREDIT_LABEL="Doze Clang (ssocozy, adaptasi Proton Clang)"
+                DEFAULT_URL="https://github.com/ssocozy/doze-clang/releases/download/v040425/doze-clang-030425.tar.xz"
+                ;;
+              custom)
+                [ -n "$IN_CUSTOM_URL" ] || { echo "[ERROR] Provider custom: isi clangOption dengan link https arsip clang (.tar.gz/.tar.zst/.tar.xz)"; exit 1; }
+                CREDIT_LABEL="Custom Clang"
+                ;;
               *)
                 echo "[ERROR] Provider Clang '$PROVIDER' tidak dikenal"
                 exit 1
@@ -567,6 +577,14 @@ jobs:
             echo "LD=ld.lld" >> $GITHUB_ENV
           fi
           "$CLANG_DIR/bin/clang" --version
+          if [ "$PROVIDER" = "custom" ]; then
+            # Nama diambil dari compiler itu sendiri, mis. "Doze clang version 21.0.0git" -> "Doze clang"
+            NAMA=$("$CLANG_DIR/bin/clang" --version | sed -n '1s/ version .*//p' | tr -cd 'A-Za-z0-9 ._+-')
+            [ -n "$NAMA" ] || NAMA="Custom Clang"
+            echo "CLANG_CREDIT_LABEL=$NAMA" >> $GITHUB_ENV
+            echo "CLANG_CREDIT_DETAIL=$NAMA ($CLANG_URL)" >> $GITHUB_ENV
+            echo "[OK] Nama compiler: $NAMA"
+          fi
           echo "PATH=$CLANG_DIR/bin:/usr/bin:/bin:$PATH" >> $GITHUB_ENV
           echo "CLANG_PREBUILT_BIN=$CLANG_DIR/bin" >> $GITHUB_ENV
           echo "COMPILER_PATH=/usr/bin" >> $GITHUB_ENV
