@@ -124,7 +124,7 @@ on:
           - "thin"
           - "full"
       extraTweaks:
-        description: "Extra tweaks: deepsleep, clear_page, wakeup/s2idle, F2FS, optimasi memori, kurangi spam log, Unicode fix"
+        description: "Extra tweaks: deepsleep, clear_page, wakeup/s2idle, F2FS, optimasi memori, kurangi spam log, Unicode fix, SBalance (belum teruji)"
         required: true
         type: choice
         default: "no"
@@ -274,7 +274,7 @@ jobs:
         run: |
           set -euo pipefail
           P="$RUNNER_TEMP/gki-fixup.patch"
-          curl -fsSL --retry 3 -o "$P" https://raw.githubusercontent.com/Codename-riho/Kernel_builder/refs/heads/Builders/.github/Patches/0001-gki-fixup.patch
+          curl -fsSL --retry 8 --retry-delay 5 -o "$P" https://raw.githubusercontent.com/Codename-riho/Kernel_builder/refs/heads/Builders/.github/Patches/0001-gki-fixup.patch
           echo "4ad63e51d2745b26224edd8c7be79788cbcb0db8da39202bbaa6183b185f85c5  $P" | sha256sum -c - || { echo "[ERROR] Patch fixup GKI/CLO berubah, cek ulang isinya"; exit 1; }
           if patch -p1 -R --dry-run -s -f < "$P" >/dev/null 2>&1; then
             echo "[OK] Fixup sudah ada di source"
@@ -464,7 +464,7 @@ jobs:
                 ;;
               zyc)
                 CREDIT_LABEL="ZyC Clang"
-                DEFAULT_URL=$(curl -fsSL --retry 3 \
+                DEFAULT_URL=$(curl -fsSL --retry 8 --retry-delay 5 \
                   "https://raw.githubusercontent.com/ZyCromerZ/Clang/main/Clang-main-link.txt" 2>/dev/null \
                   | grep -oE 'https://[^[:space:]"]+\.(tar\.(gz|zst|xz)|tgz|txz)' | head -n1 || true)
                 if [ -z "$DEFAULT_URL" ]; then
@@ -488,7 +488,7 @@ jobs:
                 SLIM_BASE="https://kernel.org/pub/tools/llvm"
                 SLIM_FILE=""
                 for SLIM_PAGE in "${SLIM_BASE}/" "${SLIM_BASE}/files/"; do
-                  SLIM_FILE=$(curl -fsSL --retry 3 "$SLIM_PAGE" 2>/dev/null \
+                  SLIM_FILE=$(curl -fsSL --retry 8 --retry-delay 5 "$SLIM_PAGE" 2>/dev/null \
                     | grep -oE 'llvm-[0-9]+\.[0-9]+\.[0-9]+-x86_64\.tar\.xz' \
                     | sort -uV | tail -n1 || true)
                   [ -n "$SLIM_FILE" ] && break
@@ -527,8 +527,8 @@ jobs:
               -d "$RUNNER_TEMP" -o clang_archive "$CLANG_URL"; then
               echo "[WARN] aria2c gagal, mencoba curl"
               rm -f "$RUNNER_TEMP/clang_archive"
-              curl -fL --retry 3 --retry-delay 2 -o "$RUNNER_TEMP/clang_archive" "$CLANG_URL" \
-                || curl -fL --retry 3 --retry-delay 2 -o "$RUNNER_TEMP/clang_archive" \
+              curl -fL --retry 8 --retry-delay 5 --retry-delay 2 -o "$RUNNER_TEMP/clang_archive" "$CLANG_URL" \
+                || curl -fL --retry 8 --retry-delay 5 --retry-delay 2 -o "$RUNNER_TEMP/clang_archive" \
                      "${CLANG_URL/https:\/\/kernel.org\/pub\//https:\/\/mirrors.kernel.org\/pub\/}"
             fi
             tar -xf "$RUNNER_TEMP/clang_archive" -C "$TMP_CLANG"
@@ -621,7 +621,7 @@ jobs:
           AUTH=()
           [ -n "${GITHUB_TOKEN:-}" ] && AUTH=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
           api() {
-            curl -fsSL --retry 3 "${AUTH[@]}" -H "Accept: application/vnd.github+json" "$1"
+            curl -fsSL --retry 8 --retry-delay 5 "${AUTH[@]}" -H "Accept: application/vnd.github+json" "$1"
           }
           REL_JSON=$(api "https://api.github.com/repos/${KSU_REPO}/releases/latest" 2>/dev/null || true)
           LATEST_TAG=$(printf '%s' "$REL_JSON" | jq -r '.tag_name // empty' 2>/dev/null || true)
@@ -657,7 +657,7 @@ jobs:
             fi
             if [ -n "$APK_URL" ]; then
               echo "⬇️ Membaca signature manager dari: $APK_URL"
-              if curl -fsSL --retry 3 -o "$RUNNER_TEMP/manager.apk" "$APK_URL"; then
+              if curl -fsSL --retry 8 --retry-delay 5 -o "$RUNNER_TEMP/manager.apk" "$APK_URL"; then
                 cat > "$RUNNER_TEMP/apksig.py" << 'PYEOF'
           import hashlib, struct, sys
 
@@ -949,7 +949,9 @@ jobs:
           STAT_CHECK='exit(!/vfs_getattr\(&path, stat, request_mask, flags\);\n\tif \(error\)\n\t\tgoto out_path;\n/)'
           set_y() { sed -i -E "/^(# )?$1[= ]/d" "$CONFIG_FILE"; echo "$1=y" >> "$CONFIG_FILE"; }
           wk_script() {
-            curl -fsSL --retry 3 -o "$RUNNER_TEMP/$1" "https://raw.githubusercontent.com/WildKernels/GKI_KernelSU_SUSFS/$WK_REF/.github/scripts/$1"
+            local P="WildKernels/GKI_KernelSU_SUSFS" F=".github/scripts/$1"
+            curl -fsSL --retry 5 --retry-delay 5 -o "$RUNNER_TEMP/$1" "https://raw.githubusercontent.com/$P/$WK_REF/$F" \
+              || curl -fsSL --retry 5 --retry-delay 5 -o "$RUNNER_TEMP/$1" "https://cdn.jsdelivr.net/gh/$P@$WK_REF/$F"
             echo "$2  $RUNNER_TEMP/$1" | sha256sum -c -
           }
 
@@ -1051,7 +1053,7 @@ jobs:
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         run: |
           set -euo pipefail
-          curl -fsSL --retry 3 --retry-delay 3 -o "$RUNNER_TEMP/nomount_setup.sh" https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh
+          curl -fsSL --retry 8 --retry-delay 5 --retry-delay 3 -o "$RUNNER_TEMP/nomount_setup.sh" https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh
           [ -s "$RUNNER_TEMP/nomount_setup.sh" ] || { echo "[ERROR] Skrip setup NoMount kosong"; exit 1; }
           bash "$RUNNER_TEMP/nomount_setup.sh"
           test -f fs/nomount/Kconfig || { echo "[ERROR] fs/nomount tidak terbentuk"; exit 1; }
@@ -1171,7 +1173,7 @@ jobs:
         run: |
           set -euo pipefail
           apply() {
-            curl -fsSL --retry 3 "https://github.com/topnotchfreaks/kernel_msm-5.15/commit/$1.patch" -o /tmp/tweak.patch
+            curl -fsSL --retry 8 --retry-delay 5 "https://github.com/topnotchfreaks/kernel_msm-5.15/commit/$1.patch" -o /tmp/tweak.patch
             patch -p1 -N --fuzz=3 --dry-run < /tmp/tweak.patch >/dev/null || { echo "::error::Patch $1 tidak cocok dengan source ini"; exit 1; }
             patch -p1 -N --fuzz=3 --no-backup-if-mismatch < /tmp/tweak.patch
           }
@@ -1189,11 +1191,22 @@ jobs:
                      avoid_extra_s2idle_wake_attempts mem_opt_prefetch \
                      file_struct_8bytes_align silence_irq_cpu_logspam silence_system_logspam \
                      unicode_bypass_fix_6.1-; do
-              curl -fsSL --retry 3 "https://raw.githubusercontent.com/WildKernels/kernel_patches/b261b9ed5404280df2fe545f0d7dc07d5852290e/common/$t.patch" -o /tmp/tweak.patch
+              curl -fsSL --retry 8 --retry-delay 5 "https://raw.githubusercontent.com/WildKernels/kernel_patches/b261b9ed5404280df2fe545f0d7dc07d5852290e/common/$t.patch" -o /tmp/tweak.patch
               patch -p1 -N --fuzz=3 --dry-run < /tmp/tweak.patch >/dev/null || { echo "::error::Patch $t tidak cocok dengan source ini"; exit 1; }
               patch -p1 -N --fuzz=3 --no-backup-if-mismatch < /tmp/tweak.patch
             done
           fi
+
+      - name: "⚖️ SBalance (bagian extraTweaks)"
+        if: ${{ github.event.inputs.extraTweaks == 'yes' }}
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 8 --retry-delay 5 "https://github.com/topnotchfreaks/kernel_msm-5.15/commit/3aede3c7c5f.patch" -o /tmp/sbalance.patch
+          patch -p1 -N --fuzz=3 --no-backup-if-mismatch < /tmp/sbalance.patch
+          CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
+          sed -i -E '/^(# )?CONFIG_IRQ_SBALANCE[= ]/d' "$CONFIG_FILE"
+          echo "CONFIG_IRQ_SBALANCE=y" >> "$CONFIG_FILE"
 
       - name: "⚙️ Configure kernel"
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
@@ -1272,7 +1285,7 @@ jobs:
           apply_patch() {
             local url="$1" name file
             name=$(basename "$url"); file="$RUNNER_TEMP/$name"
-            curl -fsSL --retry 3 -o "$file" "$url" || { echo "::error::Gagal unduh $name"; exit 1; }
+            curl -fsSL --retry 8 --retry-delay 5 -o "$file" "$url" || { echo "::error::Gagal unduh $name"; exit 1; }
             if patch -p1 -R --dry-run -s -f < "$file" >/dev/null 2>&1; then
               echo "[OK] Sudah terpasang, dilewati: $name"
             elif patch -p1 --dry-run -s -f < "$file" >/dev/null 2>&1; then
@@ -1593,7 +1606,7 @@ jobs:
           set -euo pipefail
           URL="https://github.com/SukiSU-Nova/SukiSU_KernelPatch_patch/releases/download/0.14.0"
           D="$RUNNER_TEMP/kp"; mkdir -p "$D"
-          for f in kptools-linux kpimg; do curl -fsSL --retry 3 -o "$D/$f" "$URL/$f"; done
+          for f in kptools-linux kpimg; do curl -fsSL --retry 8 --retry-delay 5 -o "$D/$f" "$URL/$f"; done
           printf '%s  %s\n' \
             a6b912ca964d35427d7fbcd87273abac604970e9746fa0613362be971f07259d "$D/kptools-linux" \
             ab020f31ca1c058603917e46d8a6691fbce0dd5cdc135a9cd8dc780e89472716 "$D/kpimg" | sha256sum -c -
@@ -1794,6 +1807,7 @@ jobs:
             credit "Jebaitedneko: IRQ logspam"
             credit "atndko: system logspam"
             credit "WildKernels: kumpulan patch tweaks dan Unicode bypass fix"
+            credit "Sultan Alsawaf: SBalance IRQ balancer"
           fi
           credit "osm0sis: AnyKernel3"
           credit "showdo / vc-teahouse: Baseband-guard"
