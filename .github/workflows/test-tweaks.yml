@@ -1768,8 +1768,14 @@ jobs:
           credit "Sultan Alsawaf / belowzeroiq: localversion patches"
           if [ "$IN_EXTRA" = "yes" ]; then
             credit "belowzeroiq: faster deepsleep"
-            credit "Sultan Alsawaf: clear_page alignment"
-            credit "WildKernels: wakeup, F2FS, memory, logspam, Unicode fix patches"
+            credit "Sultan Alsawaf: clear_page alignment, file struct alignment, s2idle wakeup"
+            credit "Andrzej Perczak (xNombre): alarmtimer wakeup time"
+            credit "Park Ju Hyung, Danny Lin: F2FS congestion timeout"
+            credit "Jesse Chan: F2FS min_fsync_blocks"
+            credit "Hong-Mei Li (Motorola): arm64 memcpy prefetch"
+            credit "Jebaitedneko: IRQ logspam"
+            credit "atndko: system logspam"
+            credit "WildKernels: kumpulan patch tweaks dan Unicode bypass fix"
           fi
           credit "osm0sis: AnyKernel3"
           credit "showdo / vc-teahouse: Baseband-guard"
@@ -1849,7 +1855,7 @@ jobs:
             [ "$BBR3" = "yes" ] && echo "BBRv3: https://github.com/google/bbr (backport: https://github.com/WildKernels/kernel_patches)"
             echo "Mentor / code cleanup: https://github.com/Codename-riho"
             echo "Localversion patches: https://github.com/topnotchfreaks/kernel_patches"
-            [ "$IN_EXTRA" = "yes" ] && echo "Extra tweaks: https://github.com/topnotchfreaks/kernel_msm-5.15 , https://github.com/WildKernels/kernel_patches"
+            [ "$IN_EXTRA" = "yes" ] && echo "Extra tweaks: https://github.com/topnotchfreaks/kernel_msm-5.15 , https://github.com/WildKernels/kernel_patches/tree/b261b9ed5404280df2fe545f0d7dc07d5852290e/common"
             echo "License: GPLv2"
           } >> AnyKernel3/CREDITS.txt
           sh -n AnyKernel3/anykernel.sh
