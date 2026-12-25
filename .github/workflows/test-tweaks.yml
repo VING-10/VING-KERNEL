@@ -124,7 +124,7 @@ on:
           - "thin"
           - "full"
       extraTweaks:
-        description: "Extra tweaks: deepsleep, clear_page, wakeup/s2idle, F2FS, optimasi memori, kurangi spam log, Unicode fix, SBalance (belum teruji)"
+        description: "Extra tweaks: deepsleep, clear_page, wakeup/s2idle, F2FS, optimasi memori, kurangi spam log, Unicode fix, SBalance"
         required: true
         type: choice
         default: "no"
