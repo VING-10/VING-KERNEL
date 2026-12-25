@@ -1,4 +1,4 @@
-name: "TEST-SBALANCE-BARU"
+name: "VING-KERNEL-BUILDER-5.15"
 
 env:
   OUT_DIR: "out"
