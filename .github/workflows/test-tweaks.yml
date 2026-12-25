@@ -122,7 +122,7 @@ on:
           - "thin"
           - "full"
       extraTweaks:
-        description: "Extra tweaks: deepsleep, clear_page, wakeup/s2idle, F2FS, int_sqrt, optimasi memori, kurangi spam log"
+        description: "Extra tweaks: deepsleep, clear_page, wakeup/s2idle, F2FS, optimasi memori, kurangi spam log, Unicode fix"
         required: true
         type: choice
         default: "no"
@@ -579,7 +579,7 @@ jobs:
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         run: |
           set -euo pipefail
-          curl -fsSL -o "$RUNNER_TEMP/bbg_setup.sh" https://github.com/vc-teahouse/Baseband-guard/raw/main/setup.sh
+          curl -fsSL --retry 5 --retry-delay 10 -o "$RUNNER_TEMP/bbg_setup.sh" https://github.com/vc-teahouse/Baseband-guard/raw/main/setup.sh
           bash "$RUNNER_TEMP/bbg_setup.sh" || echo "[WARN] setup.sh keluar non-zero, lanjut cek hasil"
           test -f security/baseband-guard/Kconfig || { echo "[ERROR] BBG tidak terpasang di security/"; exit 1; }
           grep -q 'baseband-guard' security/Makefile || { echo "[ERROR] Makefile security belum memuat BBG"; exit 1; }
@@ -1167,9 +1167,10 @@ jobs:
             apply e11f2c866611
             # avoid_extra_s2idle butuh baris suspend_abort_fs_sync() dibuang dulu (cara KonekoKernel)
             sed -i '/^void pm_system_wakeup(void)/,/^}/{/suspend_abort_fs_sync();/d}' drivers/base/power/wakeup.c
-            for t in minimise_wakeup_time f2fs_reduce_congestion f2fs_enlarge_min_fsync_blocks int_sqrt \
+            for t in minimise_wakeup_time f2fs_reduce_congestion f2fs_enlarge_min_fsync_blocks \
                      avoid_extra_s2idle_wake_attempts mem_opt_prefetch \
-                     file_struct_8bytes_align silence_irq_cpu_logspam silence_system_logspam; do
+                     file_struct_8bytes_align silence_irq_cpu_logspam silence_system_logspam \
+                     unicode_bypass_fix_6.1-; do
               curl -fsSL --retry 3 "https://raw.githubusercontent.com/WildKernels/kernel_patches/b261b9ed5404280df2fe545f0d7dc07d5852290e/common/$t.patch" -o /tmp/tweak.patch
               patch -p1 -N --fuzz=3 --dry-run < /tmp/tweak.patch >/dev/null || { echo "::error::Patch $t tidak cocok dengan source ini"; exit 1; }
               patch -p1 -N --fuzz=3 --no-backup-if-mismatch < /tmp/tweak.patch
@@ -1768,7 +1769,7 @@ jobs:
           if [ "$IN_EXTRA" = "yes" ]; then
             credit "belowzeroiq: faster deepsleep"
             credit "Sultan Alsawaf: clear_page alignment"
-            credit "WildKernels: wakeup, F2FS, memory, int_sqrt, logspam patches"
+            credit "WildKernels: wakeup, F2FS, memory, logspam, Unicode fix patches"
           fi
           credit "osm0sis: AnyKernel3"
           credit "showdo / vc-teahouse: Baseband-guard"
