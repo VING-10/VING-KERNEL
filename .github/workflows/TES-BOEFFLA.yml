@@ -124,7 +124,7 @@ on:
           - "thin"
           - "full"
       extraTweaks:
-        description: "Extra tweaks: deepsleep, clear_page, wakeup/s2idle, F2FS, optimasi memori, kurangi spam log, Unicode fix, SBalance, Lazy RCU, Boeffla WL blocker, CASS"
+        description: "Extra tweaks: deepsleep, clear_page, wakeup/s2idle, F2FS, optimasi memori, kurangi spam log, Unicode fix, SBalance, Lazy RCU, Boeffla WL blocker, CASS, I/O scheduler SSG"
         required: true
         type: choice
         default: "no"
@@ -1315,6 +1315,39 @@ jobs:
           sed -i -E '/^(# )?CONFIG_SCHED_CASS[= ]/d' "$CONFIG_FILE"
           echo "CONFIG_SCHED_CASS=y" >> "$CONFIG_FILE"
 
+      - name: "💽 I/O scheduler SSG (bagian extraTweaks)"
+        if: ${{ github.event.inputs.extraTweaks == 'yes' }}
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        run: |
+          set -euo pipefail
+          if [ -f block/ssg-iosched.c ]; then
+            echo "Source sudah punya SSG, patch dilewati"
+          else
+            R=https://raw.githubusercontent.com/chickendrop89/device_xiaomi_unified-kernel/465df0508d2c6d987aa6ad59b8e3930023f5b944/block
+            curl -fsSL --retry 8 --retry-delay 5 -o block/ssg-iosched.c "$R/ssg-iosched.c"
+            curl -fsSL --retry 8 --retry-delay 5 -o block/ssg-cgroup.h "$R/ssg-cgroup.h"
+            printf '%s\n' "bd3035678a73f8ff80b6199242f223abcf90cfc4a8ef714e2fff8ebf48ecb9cb  block/ssg-iosched.c" \
+              "8495a84f26b84f9e73f84c9cb79af0eba5c090572e925bf694fe7a28b7d9ab7b  block/ssg-cgroup.h" | sha256sum -c -
+            python3 - << 'PYEOF'
+          def rep(path, old, new):
+              s = open(path).read()
+              assert s.count(old) == 1, (path, old, s.count(old))
+              open(path, 'w').write(s.replace(old, new))
+          rep('block/Kconfig.iosched', '\nendmenu',
+              '\nconfig MQ_IOSCHED_SSG\n\ttristate "SamSung Generic I/O scheduler"\n\n'
+              'config MQ_SSG_DEFAULT\n\tbool "Pakai SSG sebagai scheduler bawaan"\n\tdepends on MQ_IOSCHED_SSG=y\n\nendmenu')
+          with open('block/Makefile', 'a') as f:
+              f.write('obj-$(CONFIG_MQ_IOSCHED_SSG)\t+= ssg-iosched.o\n')
+          # Hanya mengganti pilihan bawaan; aturan loop device dan multi-queue tetap
+          rep('block/elevator.c', 'return elevator_get(q, "mq-deadline", false);',
+              'return elevator_get(q, IS_ENABLED(CONFIG_MQ_SSG_DEFAULT) ? "ssg" : "mq-deadline", false);')
+          PYEOF
+          fi
+          CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
+          sed -i -E '/^(# )?CONFIG_(MQ_IOSCHED_SSG|MQ_SSG_DEFAULT)[= ]/d' "$CONFIG_FILE"
+          printf '%s\n' CONFIG_MQ_IOSCHED_SSG=y CONFIG_MQ_SSG_DEFAULT=y >> "$CONFIG_FILE"
+          echo "[OK] SSG disiapkan sebagai scheduler bawaan"
+
       - name: "⚙️ Configure kernel"
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         run: |
@@ -1601,6 +1634,10 @@ jobs:
             echo "[OK] Lazy RCU aktif"
             grep -q '^CONFIG_BOEFFLA_WL_BLOCKER=y' "$CFG" || fail "CONFIG_BOEFFLA_WL_BLOCKER tidak aktif di .config"
             grep -q '^CONFIG_SCHED_CASS=y' "$CFG" || fail "CONFIG_SCHED_CASS tidak aktif di .config"
+            grep -q '^CONFIG_MQ_IOSCHED_SSG=y' "$CFG" || fail "CONFIG_MQ_IOSCHED_SSG tidak aktif di .config"
+            grep -q '^CONFIG_MQ_SSG_DEFAULT=y' "$CFG" || fail "CONFIG_MQ_SSG_DEFAULT tidak aktif di .config"
+            find out -type f -name 'ssg-iosched.o' | grep -q . || fail "ssg-iosched.o tidak ikut terkompilasi"
+            echo "[OK] SSG aktif"
           fi
           if [ "$OPT" = "O3" ]; then
             [ -n "$CFG" ] && grep -q '^CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3=y' "$CFG" \
@@ -1933,6 +1970,8 @@ jobs:
           if [ "${{ github.event.inputs.extraTweaks }}" = "yes" ]; then
             credit "Sultan Alsawaf: CASS scheduler"
             credit "chickendrop89 (ChicKernel): sumber dan tuning CASS"
+            credit "Samsung: SSG I/O scheduler"
+            credit "chickendrop89 (ChicKernel): sumber SSG"
           fi
           credit "osm0sis: AnyKernel3"
           credit "showdo / vc-teahouse: Baseband-guard"
@@ -2013,6 +2052,7 @@ jobs:
             echo "Mentor / code cleanup: https://github.com/Codename-riho"
             echo "Localversion patches: https://github.com/topnotchfreaks/kernel_patches"
             [ "$IN_EXTRA" = "yes" ] && echo "Extra tweaks: https://github.com/topnotchfreaks/kernel_msm-5.15 , https://github.com/WildKernels/kernel_patches/tree/b261b9ed5404280df2fe545f0d7dc07d5852290e/common"
+            [ "$IN_EXTRA" = "yes" ] && echo "SSG (ChicKernel): https://github.com/chickendrop89/device_xiaomi_unified-kernel"
             echo "License: GPLv2"
           } >> AnyKernel3/CREDITS.txt
           sh -n AnyKernel3/anykernel.sh
