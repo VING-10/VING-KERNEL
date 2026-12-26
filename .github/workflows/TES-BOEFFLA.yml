@@ -123,8 +123,16 @@ on:
         options:
           - "thin"
           - "full"
+      zramBuiltin:
+        description: "ZRAM tertanam di kernel dengan default LZ4 (no = bawaan, jika bootloop)"
+        required: true
+        type: choice
+        default: "yes"
+        options:
+          - "yes"
+          - "no"
       extraTweaks:
-        description: "Extra tweaks: deepsleep, clear_page, wakeup/s2idle, F2FS, optimasi memori, kurangi spam log, Unicode fix, SBalance, Lazy RCU, Boeffla WL blocker, CASS, I/O scheduler SSG"
+        description: "Extra tweaks: deepsleep, clear_page, wakeup/s2idle, F2FS, optimasi memori, kurangi spam log, Unicode fix, SBalance, Lazy RCU, Boeffla WL blocker, CASS, I/O scheduler SSG, prioritas F2FS, vmstat hemat daya"
         required: true
         type: choice
         default: "no"
@@ -1348,6 +1356,49 @@ jobs:
           printf '%s\n' CONFIG_MQ_IOSCHED_SSG=y CONFIG_MQ_SSG_DEFAULT=y >> "$CONFIG_FILE"
           echo "[OK] SSG disiapkan sebagai scheduler bawaan"
 
+      - name: "🧩 F2FS checkpoint + vmstat (bagian extraTweaks)"
+        if: ${{ github.event.inputs.extraTweaks == 'yes' }}
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        run: |
+          set -euo pipefail
+          python3 - << 'PYEOF'
+          def rep(path, old, new, count):
+              s = open(path).read()
+              if s.count(new) == count:
+                  print('sudah ada:', path)
+                  return
+              assert s.count(old) == count, (path, old, s.count(old))
+              open(path, 'w').write(s.replace(old, new))
+          rep('fs/f2fs/checkpoint.c', 'IOPRIO_PRIO_VALUE(IOPRIO_CLASS_BE, 3)', 'IOPRIO_PRIO_VALUE(IOPRIO_CLASS_RT, 3)', 1)
+          rep('mm/vmstat.c', 'schedule_delayed_work(&shepherd,', 'queue_delayed_work(system_power_efficient_wq, &shepherd,', 2)
+          PYEOF
+
+      - name: "🗜️ ZRAM tertanam + default LZ4"
+        if: ${{ github.event.inputs.zramBuiltin == 'yes' }}
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        run: |
+          set -euo pipefail
+          # zram.ko/zsmalloc.ko bawaan ROM dilaporkan sukses tanpa dimuat (cara topnotchfreaks)
+          python3 - << 'PYEOF'
+          p = 'kernel/module.c'
+          s = open(p).read()
+          if 'ZRAM bawaan kernel' not in s:
+              a = '\tif (blacklisted(info->name)) {\n'
+              assert s.count(a) == 1, (p, s.count(a))
+              new = ('\t/* ZRAM bawaan kernel: abaikan modul dobel */\n'
+                     '\tif ((IS_BUILTIN(CONFIG_ZRAM) && !strcmp(info->name, "zram")) ||\n'
+                     '\t    (IS_BUILTIN(CONFIG_ZSMALLOC) && !strcmp(info->name, "zsmalloc"))) {\n'
+                     '\t\tpr_info("Module %s sudah built-in, dilewati\\n", info->name);\n'
+                     '\t\terr = 0;\n'
+                     '\t\tgoto free_copy;\n'
+                     '\t}\n\n')
+              open(p, 'w').write(s.replace(a, new + a))
+          PYEOF
+          CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
+          sed -i -E '/^(# )?CONFIG_(ZRAM|ZSMALLOC|ZRAM_DEF_COMP_[A-Z0-9_]+)[= ]/d' "$CONFIG_FILE"
+          printf '%s\n' CONFIG_ZSMALLOC=y CONFIG_ZRAM=y CONFIG_CRYPTO_LZ4=y CONFIG_ZRAM_DEF_COMP_LZ4=y >> "$CONFIG_FILE"
+          echo "[OK] ZRAM tertanam, default LZ4"
+
       - name: "⚙️ Configure kernel"
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         run: |
@@ -1626,6 +1677,12 @@ jobs:
             grep -q '^CONFIG_BBG=y' "$CFG" || fail "CONFIG_BBG tidak aktif di .config"
             grep '^CONFIG_LSM=' "$CFG" | grep -q baseband_guard || fail "baseband_guard tidak ada di CONFIG_LSM"
           fi
+          if [ "${{ github.event.inputs.zramBuiltin }}" = "yes" ]; then
+            for sym in ZRAM ZSMALLOC ZRAM_DEF_COMP_LZ4; do
+              [ -n "$CFG" ] && grep -q "^CONFIG_${sym}=y" "$CFG" || fail "CONFIG_${sym} tidak =y di .config"
+            done
+            echo "[OK] ZRAM tertanam, default LZ4"
+          fi
           OPT="${{ github.event.inputs.optimizationLevel }}"
           if [ "${{ github.event.inputs.extraTweaks }}" = "yes" ]; then
             [ -n "$CFG" ] && grep -q '^CONFIG_RCU_LAZY=y' "$CFG" || fail "CONFIG_RCU_LAZY tidak aktif di .config"
@@ -1793,6 +1850,7 @@ jobs:
       IN_SOURCE: ${{ github.event.inputs.kernelSource }}
       IN_VARIANT: ${{ github.event.inputs.buildKSU }}
       IN_EXTRA: ${{ github.event.inputs.extraTweaks }}
+      IN_ZRAM: ${{ github.event.inputs.zramBuiltin }}
     steps:
       - name: "📥 Download Image"
         uses: actions/download-artifact@v7
@@ -1972,6 +2030,16 @@ jobs:
             credit "chickendrop89 (ChicKernel): sumber dan tuning CASS"
             credit "Samsung: SSG I/O scheduler"
             credit "chickendrop89 (ChicKernel): sumber SSG"
+            credit "freak07: import SSG ke kernel"
+            credit "ReaperSigma: port SSG ke 5.15"
+            credit "Tashfin Shakeer Rhythm: pembaruan SSG"
+            credit "Jaegeuk Kim: prioritas checkpoint F2FS"
+            credit "freak07: vmstat power-efficient workqueue"
+            credit "chickendrop89 (ChicKernel): referensi patch F2FS dan vmstat"
+          fi
+          if [ "$IN_ZRAM" = "yes" ]; then
+            credit "belowzeroiq (topnotchfreaks): ZRAM built-in"
+            credit "Pzqqt: module blacklist (modul dobel dilaporkan sukses)"
           fi
           credit "osm0sis: AnyKernel3"
           credit "showdo / vc-teahouse: Baseband-guard"
@@ -2053,6 +2121,8 @@ jobs:
             echo "Localversion patches: https://github.com/topnotchfreaks/kernel_patches"
             [ "$IN_EXTRA" = "yes" ] && echo "Extra tweaks: https://github.com/topnotchfreaks/kernel_msm-5.15 , https://github.com/WildKernels/kernel_patches/tree/b261b9ed5404280df2fe545f0d7dc07d5852290e/common"
             [ "$IN_EXTRA" = "yes" ] && echo "SSG (ChicKernel): https://github.com/chickendrop89/device_xiaomi_unified-kernel"
+            [ "$IN_EXTRA" = "yes" ] && echo "F2FS/vmstat: https://github.com/chickendrop89/device_xiaomi_unified-kernel/commit/59bd9c0 , https://github.com/chickendrop89/device_xiaomi_unified-kernel/commit/ae9c250"
+            [ "$IN_ZRAM" = "yes" ] && echo "ZRAM built-in: belowzeroiq (topnotchfreaks), https://github.com/topnotchfreaks/kernel_msm-5.15"
             echo "License: GPLv2"
           } >> AnyKernel3/CREDITS.txt
           sh -n AnyKernel3/anykernel.sh
