@@ -124,7 +124,7 @@ on:
           - "thin"
           - "full"
       extraTweaks:
-        description: "Extra tweaks: deepsleep, clear_page, wakeup/s2idle, F2FS, optimasi memori, kurangi spam log, Unicode fix, SBalance, Lazy RCU"
+        description: "Extra tweaks: deepsleep, clear_page, wakeup/s2idle, F2FS, optimasi memori, kurangi spam log, Unicode fix, SBalance, Lazy RCU, Boeffla WL blocker, CASS, I/O scheduler SSG, prioritas F2FS, vmstat hemat daya"
         required: true
         type: choice
         default: "no"
@@ -1245,6 +1245,151 @@ jobs:
           grep -q '^CONFIG_CMDLINE=.*rcu_nocbs=' "$CONFIG_FILE" || { echo "::error::rcu_nocbs tidak masuk CMDLINE"; exit 1; }
           echo "[OK] Lazy RCU disiapkan"
 
+      - name: "🔕 Boeffla wakelock blocker (bagian extraTweaks)"
+        if: ${{ github.event.inputs.extraTweaks == 'yes' }}
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        run: |
+          set -euo pipefail
+          if [ -f drivers/base/power/boeffla_wl_blocker.c ]; then
+            echo "Source sudah punya Boeffla, patch dilewati"
+          else
+            curl -fsSL --retry 8 --retry-delay 5 -o /tmp/boeffla.patch https://raw.githubusercontent.com/Codename-riho/Kernel_builder/e85c634739031c2a67245db36cde7f57a241848e/.github/Patches/boefflaWLB.patch
+            echo "0e085a409c70ec8eb7bbefbf3a5d5a2670802f7865a259a3b48e025ea092edb7  /tmp/boeffla.patch" | sha256sum -c -
+            patch -p1 -N --fuzz=3 --dry-run < /tmp/boeffla.patch >/dev/null || { echo "::error::Patch Boeffla tidak cocok dengan source ini"; exit 1; }
+            patch -p1 -N --fuzz=3 --no-backup-if-mismatch < /tmp/boeffla.patch
+          fi
+          CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
+          sed -i -E '/^(# )?CONFIG_BOEFFLA_WL_BLOCKER[= ]/d' "$CONFIG_FILE"
+          echo "CONFIG_BOEFFLA_WL_BLOCKER=y" >> "$CONFIG_FILE"
+
+      - name: "🧠 Scheduler CASS (bagian extraTweaks)"
+        if: ${{ github.event.inputs.extraTweaks == 'yes' }}
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        run: |
+          set -euo pipefail
+          R=https://raw.githubusercontent.com/chickendrop89/device_xiaomi_unified-kernel/465df0508d2c6d987aa6ad59b8e3930023f5b944/kernel/sched
+          grep -q 'cass' kernel/sched/fair.c && HAVE=1 || HAVE=0
+          if [ "$HAVE" = 1 ]; then
+            echo "Source sudah punya CASS, patch dilewati"
+          else
+            curl -fsSL --retry 8 --retry-delay 5 -o kernel/sched/cass.c "$R/cass.c"
+            curl -fsSL --retry 8 --retry-delay 5 -o kernel/sched/cass_rt.h "$R/cass_rt.h"
+            printf '%s\n' "a3a9e51f948be92604aba39092fb9db1539eea17fb6fab7d0dda2bc5b3be322d  kernel/sched/cass.c" \
+              "c20067f4eed36b3657636f0644f2f4de4288307810d39f6a96267343aa783caa  kernel/sched/cass_rt.h" | sha256sum -c -
+            python3 - << 'PYEOF'
+          def before(path, anchor, text):
+              s = open(path).read()
+              assert s.count(anchor) == 1, (path, anchor, s.count(anchor))
+              open(path, 'w').write(s.replace(anchor, text + anchor))
+          before('kernel/sched/fair.c', '/*\n * All the scheduling class methods:\n */\nDEFINE_SCHED_CLASS(fair)',
+                 '#ifdef CONFIG_SCHED_CASS\n#include "cass.c"\n\n'
+                 '/* Dummy supaya fungsi yang diganti tetap dianggap terpakai */\n'
+                 'static inline void *select_task_rq_fair_dummy(void)\n{\n\treturn (void *)select_task_rq_fair;\n}\n'
+                 '#define select_task_rq_fair cass_select_task_rq_fair\n#endif\n\n')
+          # Bawa arch_scale_min_freq_capacity dari ChicKernel supaya cass.c tidak perlu diubah
+          before('drivers/base/arch_topology.c', 'DEFINE_PER_CPU(unsigned long, cpu_scale) = SCHED_CAPACITY_SCALE;',
+                 'DEFINE_PER_CPU(unsigned long, arch_min_freq_scale);\nEXPORT_PER_CPU_SYMBOL_GPL(arch_min_freq_scale);\n\n'
+                 'void topology_set_min_freq_scale(const struct cpumask *cpus,\n\t\t\t\t unsigned long min_freq, unsigned long max_freq)\n{\n'
+                 '\tunsigned long scale;\n\tint i;\n\n\tif (WARN_ON_ONCE(!max_freq))\n\t\treturn;\n\n'
+                 '\tscale = (min_freq * per_cpu(cpu_scale, cpumask_any(cpus))) / max_freq;\n\n'
+                 '\tfor_each_cpu(i, cpus)\n\t\tper_cpu(arch_min_freq_scale, i) = scale;\n}\n\n')
+          before('include/linux/arch_topology.h', 'enum scale_freq_source {',
+                 'DECLARE_PER_CPU(unsigned long, arch_min_freq_scale);\n\n'
+                 'static inline unsigned long topology_get_min_freq_scale(int cpu)\n{\n\treturn per_cpu(arch_min_freq_scale, cpu);\n}\n\n'
+                 'void topology_set_min_freq_scale(const struct cpumask *cpus,\n\t\t\t\t unsigned long min_freq, unsigned long max_freq);\n\n')
+          before('arch/arm64/include/asm/topology.h', '/* Replace task scheduler\'s default cpu-invariant accounting */',
+                 '#define arch_set_min_freq_scale topology_set_min_freq_scale\n#define arch_scale_min_freq_capacity topology_get_min_freq_scale\n\n')
+          before('include/linux/cpufreq.h', '/* the following are really really optional */',
+                 '#ifndef arch_set_min_freq_scale\nstatic __always_inline\nvoid arch_set_min_freq_scale(const struct cpumask *cpus,\n'
+                 '\t\t\t     unsigned long min_freq,\n\t\t\t     unsigned long max_freq)\n{\n}\n#endif\n\n')
+          before('drivers/cpufreq/cpufreq.c', '\tpolicy->cached_target_freq = UINT_MAX;\n',
+                 '\tarch_set_min_freq_scale(policy->related_cpus, policy->min,\n\t\t\t\tpolicy->cpuinfo.max_freq);\n\n')
+          before('kernel/sched/sched.h', '#ifndef arch_scale_freq_capacity\n',
+                 '#ifndef arch_scale_min_freq_capacity\nstatic __always_inline\nunsigned long arch_scale_min_freq_capacity(int cpu)\n{\n\treturn 0;\n}\n#endif\n\n')
+          before('kernel/sched/rt.c', 'DEFINE_SCHED_CLASS(rt)', '#include "cass_rt.h"\n')
+          before('init/Kconfig', 'config SCHED_AUTOGROUP\n',
+                 'config SCHED_CASS\n\tbool "Capacity Aware Superset Scheduler"\n\tdepends on SMP\n\thelp\n\t  CASS by Sultan Alsawaf.\n\n')
+          PYEOF
+          fi
+          CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
+          sed -i -E '/^(# )?CONFIG_SCHED_CASS[= ]/d' "$CONFIG_FILE"
+          echo "CONFIG_SCHED_CASS=y" >> "$CONFIG_FILE"
+
+      - name: "💽 I/O scheduler SSG (bagian extraTweaks)"
+        if: ${{ github.event.inputs.extraTweaks == 'yes' }}
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        run: |
+          set -euo pipefail
+          if [ -f block/ssg-iosched.c ]; then
+            echo "Source sudah punya SSG, patch dilewati"
+          else
+            R=https://raw.githubusercontent.com/chickendrop89/device_xiaomi_unified-kernel/465df0508d2c6d987aa6ad59b8e3930023f5b944/block
+            curl -fsSL --retry 8 --retry-delay 5 -o block/ssg-iosched.c "$R/ssg-iosched.c"
+            curl -fsSL --retry 8 --retry-delay 5 -o block/ssg-cgroup.h "$R/ssg-cgroup.h"
+            printf '%s\n' "bd3035678a73f8ff80b6199242f223abcf90cfc4a8ef714e2fff8ebf48ecb9cb  block/ssg-iosched.c" \
+              "8495a84f26b84f9e73f84c9cb79af0eba5c090572e925bf694fe7a28b7d9ab7b  block/ssg-cgroup.h" | sha256sum -c -
+            python3 - << 'PYEOF'
+          def rep(path, old, new):
+              s = open(path).read()
+              assert s.count(old) == 1, (path, old, s.count(old))
+              open(path, 'w').write(s.replace(old, new))
+          rep('block/Kconfig.iosched', '\nendmenu',
+              '\nconfig MQ_IOSCHED_SSG\n\ttristate "SamSung Generic I/O scheduler"\n\n'
+              'config MQ_SSG_DEFAULT\n\tbool "Pakai SSG sebagai scheduler bawaan"\n\tdepends on MQ_IOSCHED_SSG=y\n\nendmenu')
+          with open('block/Makefile', 'a') as f:
+              f.write('obj-$(CONFIG_MQ_IOSCHED_SSG)\t+= ssg-iosched.o\n')
+          # Hanya mengganti pilihan bawaan; aturan loop device dan multi-queue tetap
+          rep('block/elevator.c', 'return elevator_get(q, "mq-deadline", false);',
+              'return elevator_get(q, IS_ENABLED(CONFIG_MQ_SSG_DEFAULT) ? "ssg" : "mq-deadline", false);')
+          PYEOF
+          fi
+          CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
+          sed -i -E '/^(# )?CONFIG_(MQ_IOSCHED_SSG|MQ_SSG_DEFAULT)[= ]/d' "$CONFIG_FILE"
+          printf '%s\n' CONFIG_MQ_IOSCHED_SSG=y CONFIG_MQ_SSG_DEFAULT=y >> "$CONFIG_FILE"
+          echo "[OK] SSG disiapkan sebagai scheduler bawaan"
+
+      - name: "🧩 F2FS checkpoint + vmstat (bagian extraTweaks)"
+        if: ${{ github.event.inputs.extraTweaks == 'yes' }}
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        run: |
+          set -euo pipefail
+          python3 - << 'PYEOF'
+          def rep(path, old, new, count):
+              s = open(path).read()
+              if s.count(new) == count:
+                  print('sudah ada:', path)
+                  return
+              assert s.count(old) == count, (path, old, s.count(old))
+              open(path, 'w').write(s.replace(old, new))
+          rep('fs/f2fs/checkpoint.c', 'IOPRIO_PRIO_VALUE(IOPRIO_CLASS_BE, 3)', 'IOPRIO_PRIO_VALUE(IOPRIO_CLASS_RT, 3)', 1)
+          rep('mm/vmstat.c', 'schedule_delayed_work(&shepherd,', 'queue_delayed_work(system_power_efficient_wq, &shepherd,', 2)
+          PYEOF
+
+      - name: "🗜️ ZRAM tertanam + default LZ4"
+        working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        run: |
+          set -euo pipefail
+          # zram.ko/zsmalloc.ko bawaan ROM dilaporkan sukses tanpa dimuat (cara topnotchfreaks)
+          python3 - << 'PYEOF'
+          p = 'kernel/module.c'
+          s = open(p).read()
+          if 'ZRAM bawaan kernel' not in s:
+              a = '\tif (blacklisted(info->name)) {\n'
+              assert s.count(a) == 1, (p, s.count(a))
+              new = ('\t/* ZRAM bawaan kernel: abaikan modul dobel */\n'
+                     '\tif ((IS_BUILTIN(CONFIG_ZRAM) && !strcmp(info->name, "zram")) ||\n'
+                     '\t    (IS_BUILTIN(CONFIG_ZSMALLOC) && !strcmp(info->name, "zsmalloc"))) {\n'
+                     '\t\tpr_info("Module %s sudah built-in, dilewati\\n", info->name);\n'
+                     '\t\terr = 0;\n'
+                     '\t\tgoto free_copy;\n'
+                     '\t}\n\n')
+              open(p, 'w').write(s.replace(a, new + a))
+          PYEOF
+          CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
+          sed -i -E '/^(# )?CONFIG_(ZRAM|ZSMALLOC|ZRAM_DEF_COMP_[A-Z0-9_]+)[= ]/d' "$CONFIG_FILE"
+          printf '%s\n' CONFIG_ZSMALLOC=y CONFIG_ZRAM=y CONFIG_CRYPTO_LZ4=y CONFIG_ZRAM_DEF_COMP_LZ4=y >> "$CONFIG_FILE"
+          echo "[OK] ZRAM tertanam, default LZ4"
+
       - name: "⚙️ Configure kernel"
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         run: |
@@ -1523,12 +1668,22 @@ jobs:
             grep -q '^CONFIG_BBG=y' "$CFG" || fail "CONFIG_BBG tidak aktif di .config"
             grep '^CONFIG_LSM=' "$CFG" | grep -q baseband_guard || fail "baseband_guard tidak ada di CONFIG_LSM"
           fi
+          for sym in ZRAM ZSMALLOC ZRAM_DEF_COMP_LZ4; do
+            [ -n "$CFG" ] && grep -q "^CONFIG_${sym}=y" "$CFG" || fail "CONFIG_${sym} tidak =y di .config"
+          done
+          echo "[OK] ZRAM tertanam, default LZ4"
           OPT="${{ github.event.inputs.optimizationLevel }}"
           if [ "${{ github.event.inputs.extraTweaks }}" = "yes" ]; then
             [ -n "$CFG" ] && grep -q '^CONFIG_RCU_LAZY=y' "$CFG" || fail "CONFIG_RCU_LAZY tidak aktif di .config"
             grep -q '^CONFIG_RCU_LAZY_DEFAULT_OFF=y' "$CFG" && fail "Lazy RCU masih default OFF"
             grep -q '^CONFIG_CMDLINE=.*rcu_nocbs=' "$CFG" || fail "rcu_nocbs tidak ada di CMDLINE"
             echo "[OK] Lazy RCU aktif"
+            grep -q '^CONFIG_BOEFFLA_WL_BLOCKER=y' "$CFG" || fail "CONFIG_BOEFFLA_WL_BLOCKER tidak aktif di .config"
+            grep -q '^CONFIG_SCHED_CASS=y' "$CFG" || fail "CONFIG_SCHED_CASS tidak aktif di .config"
+            grep -q '^CONFIG_MQ_IOSCHED_SSG=y' "$CFG" || fail "CONFIG_MQ_IOSCHED_SSG tidak aktif di .config"
+            grep -q '^CONFIG_MQ_SSG_DEFAULT=y' "$CFG" || fail "CONFIG_MQ_SSG_DEFAULT tidak aktif di .config"
+            find out -type f -name 'ssg-iosched.o' | grep -q . || fail "ssg-iosched.o tidak ikut terkompilasi"
+            echo "[OK] SSG aktif"
           fi
           if [ "$OPT" = "O3" ]; then
             [ -n "$CFG" ] && grep -q '^CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3=y' "$CFG" \
@@ -1851,11 +2006,27 @@ jobs:
             credit "atndko: system logspam"
             credit "WildKernels: kumpulan patch tweaks dan Unicode bypass fix"
             credit "Sultan Alsawaf: SBalance IRQ balancer"
+            credit "andip71 (Lord Boeffla): wakelock blocker"
+            credit "Codename-riho: patch dan daftar Boeffla"
             echo "SBalance: https://github.com/kerneltoast/android_kernel_google_zuma (16.0.0-sultan)" >> AnyKernel3/CREDITS.txt
             echo "SBalance commit: 8ef1cd1f141052a6bc0c1a93fb9cf5d013e227d2" >> AnyKernel3/CREDITS.txt
             echo "SBalance patch dasar 5.15: https://github.com/topnotchfreaks/kernel_msm-5.15/commit/3aede3c7c5f" >> AnyKernel3/CREDITS.txt
           fi
           [ "${{ github.event.inputs.extraTweaks }}" = "yes" ] && credit "chickendrop89 (ChicKernel): referensi Lazy RCU"
+          if [ "${{ github.event.inputs.extraTweaks }}" = "yes" ]; then
+            credit "Sultan Alsawaf: CASS scheduler"
+            credit "chickendrop89 (ChicKernel): sumber dan tuning CASS"
+            credit "Samsung: SSG I/O scheduler"
+            credit "chickendrop89 (ChicKernel): sumber SSG"
+            credit "freak07: import SSG ke kernel"
+            credit "ReaperSigma: port SSG ke 5.15"
+            credit "Tashfin Shakeer Rhythm: pembaruan SSG"
+            credit "Jaegeuk Kim: prioritas checkpoint F2FS"
+            credit "freak07: vmstat power-efficient workqueue"
+            credit "chickendrop89 (ChicKernel): referensi patch F2FS dan vmstat"
+          fi
+          credit "belowzeroiq (topnotchfreaks): ZRAM built-in"
+          credit "Pzqqt: module blacklist (modul dobel dilaporkan sukses)"
           credit "osm0sis: AnyKernel3"
           credit "showdo / vc-teahouse: Baseband-guard"
           if [ -n "$KSU_HASH" ]; then credit "$ROOT_CREDIT"; echo "Root: $ROOT_URL" >> AnyKernel3/CREDITS.txt; fi
@@ -1935,6 +2106,9 @@ jobs:
             echo "Mentor / code cleanup: https://github.com/Codename-riho"
             echo "Localversion patches: https://github.com/topnotchfreaks/kernel_patches"
             [ "$IN_EXTRA" = "yes" ] && echo "Extra tweaks: https://github.com/topnotchfreaks/kernel_msm-5.15 , https://github.com/WildKernels/kernel_patches/tree/b261b9ed5404280df2fe545f0d7dc07d5852290e/common"
+            [ "$IN_EXTRA" = "yes" ] && echo "SSG (ChicKernel): https://github.com/chickendrop89/device_xiaomi_unified-kernel"
+            [ "$IN_EXTRA" = "yes" ] && echo "F2FS/vmstat: https://github.com/chickendrop89/device_xiaomi_unified-kernel/commit/59bd9c0 , https://github.com/chickendrop89/device_xiaomi_unified-kernel/commit/ae9c250"
+            echo "ZRAM built-in: belowzeroiq (topnotchfreaks), https://github.com/topnotchfreaks/kernel_msm-5.15"
             echo "License: GPLv2"
           } >> AnyKernel3/CREDITS.txt
           sh -n AnyKernel3/anykernel.sh
