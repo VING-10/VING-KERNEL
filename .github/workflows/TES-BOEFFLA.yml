@@ -1276,9 +1276,6 @@ jobs:
             curl -fsSL --retry 8 --retry-delay 5 -o kernel/sched/cass_rt.h "$R/cass_rt.h"
             printf '%s\n' "a3a9e51f948be92604aba39092fb9db1539eea17fb6fab7d0dda2bc5b3be322d  kernel/sched/cass.c" \
               "c20067f4eed36b3657636f0644f2f4de4288307810d39f6a96267343aa783caa  kernel/sched/cass_rt.h" | sha256sum -c -
-            # Source GKI/CLO tidak punya arch_scale_min_freq_capacity (khas ChicKernel)
-            sed -i 's|uc_min <= arch_scale_min_freq_capacity(cpu)|!uc_min|' kernel/sched/cass.c
-            if grep -q arch_scale_min_freq_capacity kernel/sched/cass.c; then echo "::error::Penyesuaian cass.c gagal"; exit 1; fi
             python3 - << 'PYEOF'
           def before(path, anchor, text):
               s = open(path).read()
@@ -1289,6 +1286,26 @@ jobs:
                  '/* Dummy supaya fungsi yang diganti tetap dianggap terpakai */\n'
                  'static inline void *select_task_rq_fair_dummy(void)\n{\n\treturn (void *)select_task_rq_fair;\n}\n'
                  '#define select_task_rq_fair cass_select_task_rq_fair\n#endif\n\n')
+          # Bawa arch_scale_min_freq_capacity dari ChicKernel supaya cass.c tidak perlu diubah
+          before('drivers/base/arch_topology.c', 'DEFINE_PER_CPU(unsigned long, cpu_scale) = SCHED_CAPACITY_SCALE;',
+                 'DEFINE_PER_CPU(unsigned long, arch_min_freq_scale);\nEXPORT_PER_CPU_SYMBOL_GPL(arch_min_freq_scale);\n\n'
+                 'void topology_set_min_freq_scale(const struct cpumask *cpus,\n\t\t\t\t unsigned long min_freq, unsigned long max_freq)\n{\n'
+                 '\tunsigned long scale;\n\tint i;\n\n\tif (WARN_ON_ONCE(!max_freq))\n\t\treturn;\n\n'
+                 '\tscale = (min_freq * per_cpu(cpu_scale, cpumask_any(cpus))) / max_freq;\n\n'
+                 '\tfor_each_cpu(i, cpus)\n\t\tper_cpu(arch_min_freq_scale, i) = scale;\n}\n\n')
+          before('include/linux/arch_topology.h', 'enum scale_freq_source {',
+                 'DECLARE_PER_CPU(unsigned long, arch_min_freq_scale);\n\n'
+                 'static inline unsigned long topology_get_min_freq_scale(int cpu)\n{\n\treturn per_cpu(arch_min_freq_scale, cpu);\n}\n\n'
+                 'void topology_set_min_freq_scale(const struct cpumask *cpus,\n\t\t\t\t unsigned long min_freq, unsigned long max_freq);\n\n')
+          before('arch/arm64/include/asm/topology.h', '/* Replace task scheduler\'s default cpu-invariant accounting */',
+                 '#define arch_set_min_freq_scale topology_set_min_freq_scale\n#define arch_scale_min_freq_capacity topology_get_min_freq_scale\n\n')
+          before('include/linux/cpufreq.h', '/* the following are really really optional */',
+                 '#ifndef arch_set_min_freq_scale\nstatic __always_inline\nvoid arch_set_min_freq_scale(const struct cpumask *cpus,\n'
+                 '\t\t\t     unsigned long min_freq,\n\t\t\t     unsigned long max_freq)\n{\n}\n#endif\n\n')
+          before('drivers/cpufreq/cpufreq.c', '\tpolicy->cached_target_freq = UINT_MAX;\n',
+                 '\tarch_set_min_freq_scale(policy->related_cpus, policy->min,\n\t\t\t\tpolicy->cpuinfo.max_freq);\n\n')
+          before('kernel/sched/sched.h', '#ifndef arch_scale_freq_capacity\n',
+                 '#ifndef arch_scale_min_freq_capacity\nstatic __always_inline\nunsigned long arch_scale_min_freq_capacity(int cpu)\n{\n\treturn 0;\n}\n#endif\n\n')
           before('kernel/sched/rt.c', 'DEFINE_SCHED_CLASS(rt)', '#include "cass_rt.h"\n')
           before('init/Kconfig', 'config SCHED_AUTOGROUP\n',
                  'config SCHED_CASS\n\tbool "Capacity Aware Superset Scheduler"\n\tdepends on SMP\n\thelp\n\t  CASS by Sultan Alsawaf.\n\n')
@@ -1329,9 +1346,6 @@ jobs:
           CONFIG_NO_HZ_IDLE=y
           EOF
             echo "[OK] Tick rate: ${HZ}Hz"
-          fi
-          if [ "${{ github.event.inputs.extraTweaks }}" = "yes" ]; then
-            grep -q '^CONFIG_SCHED_CASS=y' "$CFG" || fail "CONFIG_SCHED_CASS tidak aktif di .config"
           fi
           OPT="${{ github.event.inputs.optimizationLevel }}"
           if [ "$OPT" != "default" ]; then
@@ -1586,6 +1600,7 @@ jobs:
             grep -q '^CONFIG_CMDLINE=.*rcu_nocbs=' "$CFG" || fail "rcu_nocbs tidak ada di CMDLINE"
             echo "[OK] Lazy RCU aktif"
             grep -q '^CONFIG_BOEFFLA_WL_BLOCKER=y' "$CFG" || fail "CONFIG_BOEFFLA_WL_BLOCKER tidak aktif di .config"
+            grep -q '^CONFIG_SCHED_CASS=y' "$CFG" || fail "CONFIG_SCHED_CASS tidak aktif di .config"
           fi
           if [ "$OPT" = "O3" ]; then
             [ -n "$CFG" ] && grep -q '^CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3=y' "$CFG" \
