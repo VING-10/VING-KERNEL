@@ -1857,6 +1857,9 @@ jobs:
   Package-Zip:
     name: "📦 Package ZIP"
     needs: Build-Kernel
+    outputs:
+      zip_name: ${{ steps.zip.outputs.zip_name }}
+      zip_url: ${{ steps.upload.outputs.artifact-url }}
     runs-on: ubuntu-24.04
     env:
       IN_NAME: ${{ github.event.inputs.kernelName }}
@@ -2171,6 +2174,7 @@ jobs:
         id: zip
 
       - name: "📤 Upload ZIP"
+        id: upload
         uses: actions/upload-artifact@v6
         with:
           name: ${{ steps.zip.outputs.zip_name }}
@@ -2184,6 +2188,13 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     steps:
+      - name: "📥 Ambil isi paket"
+        if: ${{ needs.Package-Zip.result == 'success' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v7
+        with:
+          name: ${{ needs.Package-Zip.outputs.zip_name }}
+          path: pkg
       - name: "📨 Kirim status build"
         env:
           TG_TOKEN: ${{ secrets.VINGKERNEL_BOT }}
@@ -2195,6 +2206,18 @@ jobs:
           SRC: ${{ github.event.inputs.kernelSource }}
           VARIANT: ${{ github.event.inputs.buildKSU }}
           ROOT: ${{ github.event.inputs.rootType }}
+          TICK: ${{ github.event.inputs.tickRate }}
+          OPT: ${{ github.event.inputs.optimizationLevel }}
+          LTO: ${{ github.event.inputs.ltoMode }}
+          CLANG: ${{ github.event.inputs.clangProvider }}
+          SUSFS: ${{ github.event.inputs.useSusfs }}
+          NOMOUNT: ${{ github.event.inputs.useNomount }}
+          BBR: ${{ github.event.inputs.useBbrv3 }}
+          EXTRA: ${{ github.event.inputs.extraTweaks }}
+          PKG: ${{ needs.Package-Zip.outputs.zip_name }}
+          PKG_URL: ${{ needs.Package-Zip.outputs.zip_url }}
+          GH_TOKEN: ${{ github.token }}
+          BANNER: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/banner.png
           URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           if [ -z "$TG_TOKEN" ] || [ -z "$TG_CHAT" ]; then
@@ -2202,15 +2225,54 @@ jobs:
             exit 0
           fi
           if [ "$BUILD" = success ] && [ "$ZIP" = success ]; then
-            STATUS="✅ BERHASIL"
+            STATUS="✅ $NAME Kernel Released"
           elif [ "$BUILD" = cancelled ] || [ "$ZIP" = cancelled ]; then
-            STATUS="⏹️ DIBATALKAN"
+            STATUS="⏹️ $NAME Kernel: build dibatalkan"
           else
-            STATUS="❌ GAGAL"
+            STATUS="❌ $NAME Kernel: build gagal"
           fi
-          TEXT=$(printf '%s\n%s\n\nKernel : %s\nSource : %s\nVarian : %s\nRoot   : %s\nBuild  : %s\nZIP    : %s\n\n%s' \
-            "$STATUS" "$WF" "$NAME" "$SRC" "$VARIANT" "$ROOT" "$BUILD" "$ZIP" "$URL")
-          curl -fsS --retry 3 -o /dev/null "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
-            --data-urlencode "chat_id=${TG_CHAT}" \
-            --data-urlencode "text=${TEXT}" \
-            || echo "::warning::Gagal mengirim notifikasi Telegram"
+          INFO=$(printf '• Kernel: Linux 5.15\n• Source: %s\n• Varian: %s' "$SRC" "$VARIANT")
+          if [ "$VARIANT" != noksu ]; then
+            INFO=$(printf '%s\n• Root: %s\n• SUSFS: %s\n• NoMount: %s' "$INFO" "$ROOT" "$SUSFS" "$NOMOUNT")
+          fi
+          INFO=$(printf '%s\n• LTO: %s\n• Optimization: %s\n• Tick rate: %s\n• BBG: yes\n• Clang: %s\n• BBRv3: %s\n• TCP Westwood+: yes\n• Tweaks: %s\n• ZRAM LZ4KD: yes' \
+            "$INFO" "$LTO" "$OPT" "$TICK" "$CLANG" "$BBR" "$EXTRA")
+          TEXT=$(printf '%s\n\n📦 Build Information:\n%s\n\n📱 Device: sapphire, sapphiren, topaz, tapas, creek' "$STATUS" "$INFO")
+          if [ -n "$PKG" ] && [ "$ZIP" = success ]; then
+            TEXT=$(printf '%s\n\n📦 Package: %s.zip' "$TEXT" "$PKG")
+          fi
+          TEXT=$(printf '%s\n\n🔗 Log: %s' "$TEXT" "$URL")
+          API="https://api.telegram.org/bot${TG_TOKEN}"
+          # Tombol di bawah pesan
+          if [ "$ZIP" = success ] && [ -n "$PKG_URL" ]; then
+            BTN=$(printf '{"inline_keyboard":[[{"text":"⬇️ DOWNLOAD HERE","url":"%s"}]]}' "$PKG_URL")
+          else
+            BTN=$(printf '{"inline_keyboard":[[{"text":"🔍 LIHAT LOG","url":"%s"}]]}' "$URL")
+          fi
+          if curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -o "$RUNNER_TEMP/banner.png" "$BANNER" \
+            && curl -fsS -o /dev/null "$API/sendPhoto" -F "chat_id=$TG_CHAT" -F "photo=@$RUNNER_TEMP/banner.png" --form-string "caption=$TEXT" --form-string "reply_markup=$BTN"; then
+            echo "[OK] Notifikasi bergambar terkirim"
+          else
+            curl -fsS --retry 3 -o /dev/null "$API/sendMessage" \
+              --data-urlencode "chat_id=${TG_CHAT}" \
+              --data-urlencode "text=${TEXT}" \
+              --data-urlencode "reply_markup=${BTN}" \
+              || echo "::warning::Gagal mengirim notifikasi Telegram"
+          fi
+
+          # Kirim ZIP langsung ke chat (batas upload bot Telegram 50 MB)
+          if [ "$ZIP" = success ] && [ -n "$PKG" ] && [ -f pkg/anykernel.sh ]; then
+            FILE="$RUNNER_TEMP/$PKG.zip"
+            rm -f "$FILE"
+            (cd pkg && env -u ZIP zip -qr9 "$FILE" .)
+            SIZE=$(stat -c %s "$FILE")
+            if [ "$SIZE" -le 52428800 ]; then
+              curl -fsS --retry 3 -o /dev/null "$API/sendDocument" -F "chat_id=$TG_CHAT" -F "document=@$FILE" \
+                --form-string "caption=📦 $PKG.zip ($((SIZE / 1048576)) MB)" \
+                || echo "::warning::Gagal mengirim file ZIP"
+            else
+              curl -fsS --retry 3 -o /dev/null "$API/sendMessage" --data-urlencode "chat_id=$TG_CHAT" \
+                --data-urlencode "text=ZIP $((SIZE / 1048576)) MB, melebihi batas 50 MB. Unduh lewat tombol DOWNLOAD HERE." \
+                || echo "::warning::Gagal mengirim pesan ukuran ZIP"
+            fi
+          fi
