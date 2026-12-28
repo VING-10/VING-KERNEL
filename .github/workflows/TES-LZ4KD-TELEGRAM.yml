@@ -2237,7 +2237,7 @@ jobs:
           fi
           INFO=$(printf '%s\n• LTO: %s\n• Optimization: %s\n• Tick rate: %s\n• BBG: yes\n• Clang: %s\n• BBRv3: %s\n• TCP Westwood+: yes\n• Tweaks: %s\n• ZRAM LZ4KD: yes' \
             "$INFO" "$LTO" "$OPT" "$TICK" "$CLANG" "$BBR" "$EXTRA")
-          TEXT=$(printf '%s\n\n📦 Build Information:\n%s\n\n📱 Device: sapphire, sapphiren, topaz, tapas, creek' "$STATUS" "$INFO")
+          TEXT=$(printf '%s\n\n📦 Build Information:\n%s\n\n📱 Device: sapphire, sapphiren' "$STATUS" "$INFO")
           if [ -n "$PKG" ] && [ "$ZIP" = success ]; then
             TEXT=$(printf '%s\n\n📦 Package: %s.zip' "$TEXT" "$PKG")
           fi
