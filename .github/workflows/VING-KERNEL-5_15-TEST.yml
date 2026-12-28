@@ -1031,6 +1031,15 @@ jobs:
           done
           if [ "$MISS" = 1 ] && [ "$ROOT_TYPE" != "ksunext" ]; then echo "[ERROR] Hook wajib tidak lengkap"; exit 1; fi
 
+          # FinaSU bisa lebih baru dari SUSFS: kalau fungsi FUSE ini belum ada, link gagal
+          PH="drivers/kernelsu/feature/path_hide.c"
+          if [ "$ROOT_TYPE" = "finasu" ] && grep -q 'susfs_is_fuse_dirent_sus_path' "$PH" 2>/dev/null \
+             && ! grep -qE '^bool susfs_is_fuse_dirent_sus_path' fs/susfs.c; then
+            sed -i 's/return susfs_is_fuse_dirent_sus_path(sb, ino);/return false;/' "$PH"
+            ! grep -q 'return susfs_is_fuse_dirent_sus_path' "$PH" || { echo "[ERROR] Gagal menyesuaikan path_hide.c"; exit 1; }
+            echo "::warning::SUSFS ini belum punya susfs_is_fuse_dirent_sus_path, cek sus path FUSE di path_hide dilewati"
+          fi
+
           # 6. Config SUSFS
           OPTS=(SUS_PATH SUS_MOUNT SUS_KSTAT SPOOF_UNAME ENABLE_LOG HIDE_KSU_SUSFS_SYMBOLS SPOOF_CMDLINE_OR_BOOTCONFIG OPEN_REDIRECT SUS_MAP)
           [ "$PICKED" = yes ] && OPTS+=(PRIORITY_UID_FILTER)
