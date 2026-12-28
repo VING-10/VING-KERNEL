@@ -1137,7 +1137,7 @@ jobs:
           echo "[OK] BBRv3 terpasang, default congestion control: bbr3"
           echo "BBR3_ON=yes" >> $GITHUB_ENV
 
-      - name: "🧰 Config tambahan (LZ4, MGLRU, wakelocks, WQ, OverlayFS, KALLSYMS_ALL)"
+      - name: "🧰 Config tambahan (LZ4, LZ4KD, MGLRU, wakelocks, WQ, OverlayFS, KALLSYMS_ALL)"
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         run: |
           set -euo pipefail
@@ -1147,9 +1147,31 @@ jobs:
             sed -i -E "/^(# )?$1[= ]/d" "$CONFIG_FILE"
             echo "$1=y" >> "$CONFIG_FILE"
           }
+          # LZ4KD (Huawei), diambil dari commit topnotchfreaks yang dikunci
+          if [ -f crypto/lz4kd.c ]; then
+            echo "[OK] Source sudah punya LZ4KD, patch dilewati"
+          else
+            curl -fsSL --retry 8 --retry-delay 5 -o "$RUNNER_TEMP/lz4kd.patch" https://github.com/topnotchfreaks/kernel_msm-5.15/commit/6164edc2e0c37085f61c596c498fd3a580a6c12b.patch
+            patch -p1 -N --dry-run --batch < "$RUNNER_TEMP/lz4kd.patch" >/dev/null || { echo "::error::Patch LZ4KD tidak cocok dengan source ini"; exit 1; }
+            patch -p1 -N --batch --no-backup-if-mismatch < "$RUNNER_TEMP/lz4kd.patch"
+          fi
+          # Opsi default LZ4KD di Kconfig zram
+          python3 - << 'PYEOF'
+          p = 'drivers/block/zram/Kconfig'
+          s = open(p).read()
+          if 'ZRAM_DEF_COMP_LZ4KD' not in s:
+              def before(anchor, text):
+                  global s
+                  assert s.count(anchor) == 1, (p, anchor, s.count(anchor))
+                  s = s.replace(anchor, text + anchor)
+              before('config ZRAM_DEF_COMP_LZ4\n', 'config ZRAM_DEF_COMP_LZ4KD\n\tbool "lz4kd"\n\tdepends on CRYPTO_LZ4KD\n\n')
+              before('\tdefault "lz4" if ZRAM_DEF_COMP_LZ4\n', '\tdefault "lz4kd" if ZRAM_DEF_COMP_LZ4KD\n')
+              open(p, 'w').write(s)
+          PYEOF
           sed -i -E '/^(# )?CONFIG_ZRAM_DEF_COMP_[A-Z0-9_]+[= ]/d' "$CONFIG_FILE"
           set_y CONFIG_CRYPTO_LZ4
-          set_y CONFIG_ZRAM_DEF_COMP_LZ4
+          set_y CONFIG_CRYPTO_LZ4KD
+          set_y CONFIG_ZRAM_DEF_COMP_LZ4KD
           set_y CONFIG_LRU_GEN
           set_y CONFIG_LRU_GEN_ENABLED
           set_y CONFIG_PM_WAKELOCKS
@@ -1365,7 +1387,7 @@ jobs:
           rep('mm/vmstat.c', 'schedule_delayed_work(&shepherd,', 'queue_delayed_work(system_power_efficient_wq, &shepherd,', 2)
           PYEOF
 
-      - name: "🗜️ ZRAM tertanam + default LZ4"
+      - name: "🗜️ ZRAM tertanam + default LZ4KD"
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
         run: |
           set -euo pipefail
@@ -1387,8 +1409,8 @@ jobs:
           PYEOF
           CONFIG_FILE="arch/arm64/configs/${{ env.DEFCONFIG_FILE }}"
           sed -i -E '/^(# )?CONFIG_(ZRAM|ZSMALLOC|ZRAM_DEF_COMP_[A-Z0-9_]+)[= ]/d' "$CONFIG_FILE"
-          printf '%s\n' CONFIG_ZSMALLOC=y CONFIG_ZRAM=y CONFIG_CRYPTO_LZ4=y CONFIG_ZRAM_DEF_COMP_LZ4=y >> "$CONFIG_FILE"
-          echo "[OK] ZRAM tertanam, default LZ4"
+          printf '%s\n' CONFIG_ZSMALLOC=y CONFIG_ZRAM=y CONFIG_CRYPTO_LZ4=y CONFIG_CRYPTO_LZ4KD=y CONFIG_ZRAM_DEF_COMP_LZ4KD=y >> "$CONFIG_FILE"
+          echo "[OK] ZRAM tertanam, default LZ4KD"
 
       - name: "⚙️ Configure kernel"
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
@@ -1668,10 +1690,12 @@ jobs:
             grep -q '^CONFIG_BBG=y' "$CFG" || fail "CONFIG_BBG tidak aktif di .config"
             grep '^CONFIG_LSM=' "$CFG" | grep -q baseband_guard || fail "baseband_guard tidak ada di CONFIG_LSM"
           fi
-          for sym in ZRAM ZSMALLOC ZRAM_DEF_COMP_LZ4; do
+          for sym in ZRAM ZSMALLOC CRYPTO_LZ4KD ZRAM_DEF_COMP_LZ4KD; do
             [ -n "$CFG" ] && grep -q "^CONFIG_${sym}=y" "$CFG" || fail "CONFIG_${sym} tidak =y di .config"
           done
-          echo "[OK] ZRAM tertanam, default LZ4"
+          grep -qx 'CONFIG_ZRAM_DEF_COMP="lz4kd"' "$CFG" || fail "Default ZRAM bukan lz4kd"
+          find out -type f -name 'lz4kd_encode.o' | grep -q . || fail "lz4kd_encode.o tidak ikut terkompilasi"
+          echo "[OK] ZRAM tertanam, default LZ4KD"
           OPT="${{ github.event.inputs.optimizationLevel }}"
           if [ "${{ github.event.inputs.extraTweaks }}" = "yes" ]; then
             [ -n "$CFG" ] && grep -q '^CONFIG_RCU_LAZY=y' "$CFG" || fail "CONFIG_RCU_LAZY tidak aktif di .config"
@@ -1707,10 +1731,10 @@ jobs:
               || fail "String bbr3 tidak ditemukan di Image"
           fi
           if [ -n "$CFG" ]; then
-            for sym in LRU_GEN LRU_GEN_ENABLED ZRAM_DEF_COMP_LZ4 PM_WAKELOCKS WQ_POWER_EFFICIENT_DEFAULT OVERLAY_FS KALLSYMS_ALL; do
+            for sym in LRU_GEN LRU_GEN_ENABLED PM_WAKELOCKS WQ_POWER_EFFICIENT_DEFAULT OVERLAY_FS KALLSYMS_ALL; do
               grep -q "^CONFIG_${sym}=y" "$CFG" || echo "::warning::CONFIG_${sym} tidak aktif di .config"
             done
-            grep -q '^CONFIG_ZRAM=m' "$CFG" && echo "ℹ️ ZRAM=m: default LZ4 hanya efektif bila zram.ko dari build ini dipakai"
+            grep -q '^CONFIG_ZRAM=m' "$CFG" && echo "ℹ️ ZRAM=m: default LZ4KD hanya efektif bila zram.ko dari build ini dipakai"
           fi
           if [ -n "$CFG" ]; then
             grep -q '^CONFIG_TCP_CONG_WESTWOOD=y' "$CFG" || fail "CONFIG_TCP_CONG_WESTWOOD tidak aktif di .config"
@@ -1833,6 +1857,9 @@ jobs:
   Package-Zip:
     name: "📦 Package ZIP"
     needs: Build-Kernel
+    outputs:
+      zip_name: ${{ steps.zip.outputs.zip_name }}
+      zip_url: ${{ steps.upload.outputs.artifact-url }}
     runs-on: ubuntu-24.04
     env:
       IN_NAME: ${{ github.event.inputs.kernelName }}
@@ -2027,6 +2054,10 @@ jobs:
           fi
           credit "belowzeroiq (topnotchfreaks): ZRAM built-in"
           credit "Pzqqt: module blacklist (modul dobel dilaporkan sukses)"
+          credit "Huawei: algoritma LZ4KD (rilis open source HarmonyOS)"
+          credit "0wnerDied: import LZ4KD ke kernel 5.15"
+          credit "Edwiin Kusuma Jaya: sign-off import LZ4KD"
+          credit "topnotchfreaks: sumber patch LZ4KD"
           credit "osm0sis: AnyKernel3"
           credit "showdo / vc-teahouse: Baseband-guard"
           if [ -n "$KSU_HASH" ]; then credit "$ROOT_CREDIT"; echo "Root: $ROOT_URL" >> AnyKernel3/CREDITS.txt; fi
@@ -2084,6 +2115,7 @@ jobs:
           ui "------------------------------"
           per_source label
           ui " Builder : Zepharo, topnotchfreaks"
+          ui " LZ4KD   : Huawei, 0wnerDied"
           if [ "$SUSFS" = "yes" ]; then
             if [ "$ASK_VAR" = 1 ]; then echo 'if [ "$VING_VAR" = ksu ]; then' >> "$UI"; fi
             ui " SUSFS   : simonpunk"
@@ -2109,7 +2141,8 @@ jobs:
             [ "$IN_EXTRA" = "yes" ] && echo "SSG (ChicKernel): https://github.com/chickendrop89/device_xiaomi_unified-kernel"
             [ "$IN_EXTRA" = "yes" ] && echo "F2FS/vmstat: https://github.com/chickendrop89/device_xiaomi_unified-kernel/commit/59bd9c0 , https://github.com/chickendrop89/device_xiaomi_unified-kernel/commit/ae9c250"
             echo "ZRAM built-in: belowzeroiq (topnotchfreaks), https://github.com/topnotchfreaks/kernel_msm-5.15"
-            echo "License: GPLv2"
+            echo "LZ4KD: https://github.com/topnotchfreaks/kernel_msm-5.15/commit/6164edc2e0c37085f61c596c498fd3a580a6c12b"
+          echo "License: GPLv2"
           } >> AnyKernel3/CREDITS.txt
           sh -n AnyKernel3/anykernel.sh
           rm -rf AnyKernel3/.git AnyKernel3/README.md
@@ -2141,9 +2174,105 @@ jobs:
         id: zip
 
       - name: "📤 Upload ZIP"
+        id: upload
         uses: actions/upload-artifact@v6
         with:
           name: ${{ steps.zip.outputs.zip_name }}
           path: AnyKernel3
           if-no-files-found: error
           retention-days: 7
+
+  Notify-Telegram:
+    name: "📨 Notifikasi Telegram"
+    needs: [Build-Kernel, Package-Zip]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: "📥 Ambil isi paket"
+        if: ${{ needs.Package-Zip.result == 'success' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v7
+        with:
+          name: ${{ needs.Package-Zip.outputs.zip_name }}
+          path: pkg
+      - name: "📨 Kirim status build"
+        env:
+          TG_TOKEN: ${{ secrets.VINGKERNEL_BOT }}
+          TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BUILD: ${{ needs.Build-Kernel.result }}
+          ZIP: ${{ needs.Package-Zip.result }}
+          WF: ${{ github.workflow }}
+          NAME: ${{ github.event.inputs.kernelName }}
+          SRC: ${{ github.event.inputs.kernelSource }}
+          VARIANT: ${{ github.event.inputs.buildKSU }}
+          ROOT: ${{ github.event.inputs.rootType }}
+          TICK: ${{ github.event.inputs.tickRate }}
+          OPT: ${{ github.event.inputs.optimizationLevel }}
+          LTO: ${{ github.event.inputs.ltoMode }}
+          CLANG: ${{ github.event.inputs.clangProvider }}
+          SUSFS: ${{ github.event.inputs.useSusfs }}
+          NOMOUNT: ${{ github.event.inputs.useNomount }}
+          BBR: ${{ github.event.inputs.useBbrv3 }}
+          EXTRA: ${{ github.event.inputs.extraTweaks }}
+          PKG: ${{ needs.Package-Zip.outputs.zip_name }}
+          PKG_URL: ${{ needs.Package-Zip.outputs.zip_url }}
+          GH_TOKEN: ${{ github.token }}
+          BANNER: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/banner.png
+          URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$TG_TOKEN" ] || [ -z "$TG_CHAT" ]; then
+            echo "::warning::Secret Telegram belum diisi, notifikasi dilewati"
+            exit 0
+          fi
+          if [ "$BUILD" = success ] && [ "$ZIP" = success ]; then
+            STATUS="✅ $NAME Kernel Released"
+          elif [ "$BUILD" = cancelled ] || [ "$ZIP" = cancelled ]; then
+            STATUS="⏹️ $NAME Kernel: build dibatalkan"
+          else
+            STATUS="❌ $NAME Kernel: build gagal"
+          fi
+          INFO=$(printf '• Kernel: Linux 5.15\n• Source: %s\n• Varian: %s' "$SRC" "$VARIANT")
+          if [ "$VARIANT" != noksu ]; then
+            INFO=$(printf '%s\n• Root: %s\n• SUSFS: %s\n• NoMount: %s' "$INFO" "$ROOT" "$SUSFS" "$NOMOUNT")
+          fi
+          INFO=$(printf '%s\n• LTO: %s\n• Optimization: %s\n• Tick rate: %s\n• BBG: yes\n• Clang: %s\n• BBRv3: %s\n• TCP Westwood+: yes\n• Tweaks: %s\n• ZRAM LZ4KD: yes' \
+            "$INFO" "$LTO" "$OPT" "$TICK" "$CLANG" "$BBR" "$EXTRA")
+          TEXT=$(printf '%s\n\n📦 Build Information:\n%s\n\n📱 Device: sapphire, sapphiren' "$STATUS" "$INFO")
+          if [ -n "$PKG" ] && [ "$ZIP" = success ]; then
+            TEXT=$(printf '%s\n\n📦 Package: %s.zip' "$TEXT" "$PKG")
+          fi
+          TEXT=$(printf '%s\n\n🔗 Log: %s' "$TEXT" "$URL")
+          API="https://api.telegram.org/bot${TG_TOKEN}"
+          # Tombol di bawah pesan
+          if [ "$ZIP" = success ] && [ -n "$PKG_URL" ]; then
+            BTN=$(printf '{"inline_keyboard":[[{"text":"⬇️ DOWNLOAD HERE","url":"%s"}]]}' "$PKG_URL")
+          else
+            BTN=$(printf '{"inline_keyboard":[[{"text":"🔍 LIHAT LOG","url":"%s"}]]}' "$URL")
+          fi
+          if curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -o "$RUNNER_TEMP/banner.png" "$BANNER" \
+            && curl -fsS -o /dev/null "$API/sendPhoto" -F "chat_id=$TG_CHAT" -F "photo=@$RUNNER_TEMP/banner.png" --form-string "caption=$TEXT" --form-string "reply_markup=$BTN"; then
+            echo "[OK] Notifikasi bergambar terkirim"
+          else
+            curl -fsS --retry 3 -o /dev/null "$API/sendMessage" \
+              --data-urlencode "chat_id=${TG_CHAT}" \
+              --data-urlencode "text=${TEXT}" \
+              --data-urlencode "reply_markup=${BTN}" \
+              || echo "::warning::Gagal mengirim notifikasi Telegram"
+          fi
+
+          # Kirim ZIP langsung ke chat (batas upload bot Telegram 50 MB)
+          if [ "$ZIP" = success ] && [ -n "$PKG" ] && [ -f pkg/anykernel.sh ]; then
+            FILE="$RUNNER_TEMP/$PKG.zip"
+            rm -f "$FILE"
+            (cd pkg && env -u ZIP zip -qr9 "$FILE" .)
+            SIZE=$(stat -c %s "$FILE")
+            if [ "$SIZE" -le 52428800 ]; then
+              curl -fsS --retry 3 -o /dev/null "$API/sendDocument" -F "chat_id=$TG_CHAT" -F "document=@$FILE" \
+                --form-string "caption=📦 $PKG.zip ($((SIZE / 1048576)) MB)" \
+                || echo "::warning::Gagal mengirim file ZIP"
+            else
+              curl -fsS --retry 3 -o /dev/null "$API/sendMessage" --data-urlencode "chat_id=$TG_CHAT" \
+                --data-urlencode "text=ZIP $((SIZE / 1048576)) MB, melebihi batas 50 MB. Unduh lewat tombol DOWNLOAD HERE." \
+                || echo "::warning::Gagal mengirim pesan ukuran ZIP"
+            fi
+          fi
