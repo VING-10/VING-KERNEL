@@ -2092,7 +2092,8 @@ jobs:
               case "$s" in
                 google) LABEL="Google (GKI)" ;;
                 clo) LABEL="CLO" ;;
-                saroj|angel) LABEL="Angel (sapphire)" ;;
+                saroj) LABEL="saroj-nokia (fork Angel)" ;;
+                angel) LABEL="Angel (sapphire)" ;;
                 *) LABEL="Custom" ;;
               esac
               if [ "$ASK_SRC" = 1 ]; then echo "if [ \"\$VING_SRC\" = $s ]; then" >> "$UI"; fi
