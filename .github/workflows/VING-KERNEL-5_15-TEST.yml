@@ -2337,6 +2337,9 @@ jobs:
           fi
           INFO=$(printf '%s\n• LTO: %s\n• Optimization: %s\n• Tick rate: %s\n• BBG: yes\n• Clang: %s\n• BBRv3: %s\n• TCP Westwood+: yes\n• Tweaks: %s\n• ZRAM LZ4KD: yes' \
             "$INFO" "$LTO" "$OPT" "$TICK" "$CLANG" "$BBR" "$EXTRA")
+          if [ "$EXTRA" = yes ]; then
+            INFO=$(printf '%s\n\n🧪 Extra Tweaks:\n%s' "$INFO" "Faster Deepsleep, Alarm Wakeup, S2idle, Lazy RCU, Boeffla WL Blocker, vmstat Power-Efficient, CASS, SBalance, Memcpy Prefetch, clear_page Align, File Struct Align, SSG I/O, F2FS (congestion, fsync, checkpoint), Anti Log Spam, Unicode Fix")
+          fi
           TEXT=$(printf '%s\n\n📦 Build Information:\n%s\n\n📱 Device: sapphire, sapphiren' "$STATUS" "$INFO")
           if [ -n "$PKG" ] && [ "$ZIP" = success ]; then
             TEXT=$(printf '%s\n\n📦 Package: %s.zip' "$TEXT" "$PKG")
