@@ -533,15 +533,25 @@ jobs:
             rm -rf "$TMP_CLANG"
             mkdir -p "$TMP_CLANG"
             echo "⬇️ Mengunduh $CREDIT_LABEL dari: $CLANG_URL"
-            if ! aria2c -x 16 -s 16 -k 1M --file-allocation=none --max-tries=3 --retry-wait=2 \
-              -d "$RUNNER_TEMP" -o clang_archive "$CLANG_URL"; then
-              echo "[WARN] aria2c gagal, mencoba curl"
-              rm -f "$RUNNER_TEMP/clang_archive"
-              curl -fL --retry 8 --retry-delay 5 --retry-delay 2 -o "$RUNNER_TEMP/clang_archive" "$CLANG_URL" \
-                || curl -fL --retry 8 --retry-delay 5 --retry-delay 2 -o "$RUNNER_TEMP/clang_archive" \
-                     "${CLANG_URL/https:\/\/kernel.org\/pub\//https:\/\/mirrors.kernel.org\/pub\/}"
-            fi
-            tar -xf "$RUNNER_TEMP/clang_archive" -C "$TMP_CLANG"
+            # Arsip dianggap sah hanya kalau bisa diekstrak utuh; kalau terpotong, unduh ulang
+            ARC="$RUNNER_TEMP/clang_archive"
+            DL_OK=no
+            for TRY in 1 2 3; do
+              rm -rf "$ARC" "$ARC.aria2" "$TMP_CLANG"
+              mkdir -p "$TMP_CLANG"
+              SRC="$CLANG_URL"
+              [ "$TRY" = 3 ] && SRC="${SRC/https:\/\/kernel.org\/pub\//https:\/\/mirrors.kernel.org\/pub\/}"
+              if [ "$TRY" = 1 ]; then
+                aria2c -x 16 -s 16 -k 1M --file-allocation=none --max-tries=3 --retry-wait=2 \
+                  -d "$RUNNER_TEMP" -o clang_archive "$SRC" || { echo "[WARN] Unduhan ke-$TRY gagal"; continue; }
+              else
+                curl -fL --retry 5 --retry-delay 5 -o "$ARC" "$SRC" || { echo "[WARN] Unduhan ke-$TRY gagal"; continue; }
+              fi
+              if tar -xf "$ARC" -C "$TMP_CLANG"; then DL_OK=yes; break; fi
+              echo "[WARN] Arsip rusak atau terpotong ($(stat -c %s "$ARC") byte), percobaan ke-$TRY"
+              sleep 15
+            done
+            [ "$DL_OK" = yes ] || { echo "[ERROR] Arsip $CREDIT_LABEL terbaru tetap rusak setelah 3 kali unduh: $CLANG_URL"; exit 1; }
             CLANG_BIN=$(find "$TMP_CLANG" \( -type f -o -type l \) -path '*/bin/clang' | head -n1)
             [ -n "$CLANG_BIN" ] || { echo "[ERROR] Binary clang tidak ditemukan di arsip"; exit 1; }
             EXTRACTED_ROOT=$(dirname "$(dirname "$CLANG_BIN")")
