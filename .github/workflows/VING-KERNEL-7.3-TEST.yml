@@ -13,47 +13,11 @@ on:
         required: true
         type: string
         default: "FirstKernel-7.3"
-      variant:
-        description: "Varian: noksu | ksu | both"
-        required: true
-        type: choice
-        default: "noksu"
-        options:
-          - "noksu"
-          - "ksu"
-          - "both"
-      rootType:
-        description: "Root untuk varian ksu: ksunext (teruji) | bakasu | finasu | sukisu-nova (eksperimental, tanpa KPM di 7.3)"
-        required: true
-        type: choice
-        default: "ksunext"
-        options:
-          - "ksunext"
-          - "bakasu"
-          - "finasu"
-          - "sukisu-nova"
       kernelName:
         description: "Nama kernel (dipakai di nama zip dan installer)"
         required: true
         type: string
         default: "VING"
-      clangProvider:
-        description: "Sumber Clang (bawaan: AOSP terbaru; README repo memakai clang-r584948c)"
-        required: true
-        type: choice
-        default: "aosp"
-        options:
-          - "aosp"
-          - "greenforce"
-          - "neutron"
-          - "zyc"
-          - "weebx"
-          - "slimllvm"
-      clangOption:
-        description: "Opsi Clang, pisah spasi: nama-branch AOSP (main) | clang-rNNNN (revisi AOSP) | https://... (URL arsip). Kosong = revisi tertinggi otomatis"
-        required: false
-        type: string
-        default: "main"
       tickRate:
         description: "Kernel tick rate (Hz)"
         required: false
@@ -77,14 +41,50 @@ on:
           - "O2"
           - "O3"
           - "Os"
-      ltoMode:
-        description: "Mode LTO: thin (bawaan, cepat, hemat RAM) | full (lebih lambat dan boros RAM, jalankan satu build dulu untuk uji)"
+      rootType:
+        description: "Root untuk varian ksu: ksunext (teruji) | bakasu | finasu | sukisu-nova (eksperimental, tanpa KPM di 7.3)"
         required: true
         type: choice
-        default: "thin"
+        default: "ksunext"
         options:
-          - "thin"
-          - "full"
+          - "finasu"
+          - "bakasu"
+          - "ksunext"
+          - "sukisu-nova"
+      variant:
+        description: "Varian: noksu | ksu | both"
+        required: true
+        type: choice
+        default: "noksu"
+        options:
+          - "both"
+          - "ksu"
+          - "noksu"
+      useNomount:
+        description: "NoMount (metamodule path redirection) di varian ksu - EKSPERIMENTAL di 7.3, versi modul harus sama dengan driver kernel"
+        required: false
+        type: choice
+        default: "no"
+        options:
+          - "no"
+          - "yes"
+      clangProvider:
+        description: "Sumber Clang (bawaan: AOSP terbaru; README repo memakai clang-r584948c)"
+        required: true
+        type: choice
+        default: "aosp"
+        options:
+          - "aosp"
+          - "greenforce"
+          - "neutron"
+          - "zyc"
+          - "weebx"
+          - "slimllvm"
+      clangOption:
+        description: "Opsi Clang, pisah spasi: nama-branch AOSP (main) | clang-rNNNN (revisi AOSP) | https://... (URL arsip). Kosong = revisi tertinggi otomatis"
+        required: false
+        type: string
+        default: "main"
       bbrVersion:
         description: "TCP BBR: bbr3 (CachyOS 7.3/bbr3) | bbr | no"
         required: true
@@ -94,14 +94,14 @@ on:
           - "bbr3"
           - "bbr"
           - "no"
-      useNomount:
-        description: "NoMount (metamodule path redirection) di varian ksu - EKSPERIMENTAL di 7.3, versi modul harus sama dengan driver kernel"
-        required: false
+      ltoMode:
+        description: "Mode LTO: thin (bawaan, cepat, hemat RAM) | full (lebih lambat dan boros RAM, jalankan satu build dulu untuk uji)"
+        required: true
         type: choice
-        default: "no"
+        default: "thin"
         options:
-          - "no"
-          - "yes"
+          - "thin"
+          - "full"
 
 permissions:
   contents: read

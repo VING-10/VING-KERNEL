@@ -13,34 +13,11 @@ on:
         required: true
         type: string
         default: "FirstKernel-6.18-CI"
-      variant:
-        description: "Varian: noksu | ksu | both"
-        required: true
-        type: choice
-        default: "noksu"
-        options: ["noksu", "ksu", "both"]
-      rootType:
-        description: "Root untuk varian ksu: ksunext (teruji) | bakasu | finasu | sukisu-nova + KPM (eksperimental)"
-        required: true
-        type: choice
-        default: "ksunext"
-        options: ["ksunext", "bakasu", "finasu", "sukisu-nova"]
       kernelName:
         description: "Nama kernel (akhiran uname -r dan nama zip), hanya A-Z a-z 0-9 . _ -"
         required: true
         type: string
         default: "VING"
-      clangProvider:
-        description: "Sumber Clang (bawaan: AOSP terbaru; r584948c = versi lama yang dipakai source)"
-        required: true
-        type: choice
-        default: "aosp"
-        options: ["aosp", "greenforce", "neutron", "zyc", "weebx", "slimllvm"]
-      clangOption:
-        description: "Opsi Clang, pisah spasi: nama-branch AOSP (main) | clang-rNNNN (revisi AOSP) | https://... (URL arsip). Kosong = revisi tertinggi otomatis"
-        required: false
-        type: string
-        default: "main"
       tickRate:
         description: "Kernel tick rate (Hz). default = bawaan tree (250Hz)"
         required: false
@@ -53,24 +30,47 @@ on:
         type: choice
         default: "O2"
         options: ["default", "O2", "O3", "Os"]
-      ltoMode:
-        description: "Mode LTO: thin (bawaan, cepat, hemat RAM) | full (lebih lambat dan boros RAM, jalankan satu build dulu untuk uji)"
+      rootType:
+        description: "Root untuk varian ksu: ksunext (teruji) | bakasu | finasu | sukisu-nova + KPM (eksperimental)"
         required: true
         type: choice
-        default: "thin"
-        options: ["thin", "full"]
-      bbrVersion:
-        description: "TCP BBR: bbr (BBRv1 bawaan tree, teruji) | bbr3 (CachyOS 6.18/bbr3, eksperimental) | no"
+        default: "ksunext"
+        options: ["finasu", "bakasu", "ksunext", "sukisu-nova"]
+      variant:
+        description: "Varian: noksu | ksu | both"
         required: true
         type: choice
-        default: "bbr3"
-        options: ["bbr3", "bbr", "no"]
+        default: "noksu"
+        options: ["both", "ksu", "noksu"]
       useNomount:
         description: "NoMount di varian ksu - EKSPERIMENTAL, versi modul harus sama dengan driver"
         required: false
         type: choice
         default: "no"
         options: ["no", "yes"]
+      clangProvider:
+        description: "Sumber Clang (bawaan: AOSP terbaru; r584948c = versi lama yang dipakai source)"
+        required: true
+        type: choice
+        default: "aosp"
+        options: ["aosp", "greenforce", "neutron", "zyc", "weebx", "slimllvm"]
+      clangOption:
+        description: "Opsi Clang, pisah spasi: nama-branch AOSP (main) | clang-rNNNN (revisi AOSP) | https://... (URL arsip). Kosong = revisi tertinggi otomatis"
+        required: false
+        type: string
+        default: "main"
+      bbrVersion:
+        description: "TCP BBR: bbr (BBRv1 bawaan tree, teruji) | bbr3 (CachyOS 6.18/bbr3, eksperimental) | no"
+        required: true
+        type: choice
+        default: "bbr3"
+        options: ["bbr3", "bbr", "no"]
+      ltoMode:
+        description: "Mode LTO: thin (bawaan, cepat, hemat RAM) | full (lebih lambat dan boros RAM, jalankan satu build dulu untuk uji)"
+        required: true
+        type: choice
+        default: "thin"
+        options: ["thin", "full"]
 
 permissions:
   contents: read
