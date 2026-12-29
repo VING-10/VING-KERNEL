@@ -89,7 +89,7 @@ on:
           - "yes"
           - "no"
       clangProvider:
-        description: "Sumber Clang (slimllvm = Slim LLVM resmi kernel.org, versi stabil terbaru; doze = Doze Clang v040425; custom = isi link arsip di clangOption, nama terbaca otomatis)"
+        description: "Sumber Clang (slimllvm = Slim LLVM resmi kernel.org, versi stabil terbaru; doze = Doze Clang rilis terbaru; yuki = Yuki Clang terbaru, eksperimental; custom = isi link arsip di clangOption, nama terbaca otomatis)"
         required: true
         type: choice
         default: "aosp"
@@ -101,6 +101,7 @@ on:
           - "weebx"
           - "slimllvm"
           - "doze"
+          - "yuki"
           - "custom"
       clangOption:
         description: "Opsi tambahan Clang, pisah spasi: nama-branch (AOSP, mis. main) | clang-rNNNN (revisi AOSP) | https://... (URL arsip .tar.gz/.tar.zst untuk provider non-AOSP). Kosong = otomatis"
@@ -432,6 +433,7 @@ jobs:
                 | head -n1 || true
             }
             DEFAULT_URL=""
+            YUKI_LIST=""
             case "$PROVIDER" in
               greenforce)
                 CREDIT_LABEL="Greenforce / Cirrus Clang"
@@ -444,10 +446,6 @@ jobs:
                   | grep -E 'gf-clang-[0-9.]+-[0-9]{8}\.tar\.(gz|zst|xz)$' \
                   | sort -V | tail -n1 || true)
                 [ -n "$DEFAULT_URL" ] || DEFAULT_URL=$(resolve_latest_asset "greenforce-project/greenforce_clang" 'gf-clang-[0-9.]+-[0-9]{8}\.tar\.(gz|zst|xz)$')
-                if [ -z "$DEFAULT_URL" ]; then
-                  echo "[WARN] Greenforce: pencarian otomatis gagal, memakai URL cadangan"
-                  DEFAULT_URL="https://github.com/greenforce-project/greenforce_clang/releases/download/20261107/gf-clang-24.0.0-20261107.tar.gz"
-                fi
                 ;;
               neutron)
                 CREDIT_LABEL="Neutron Clang"
@@ -457,9 +455,6 @@ jobs:
                   DEFAULT_URL="https://github.com/Neutron-Toolchains/clang-build-catalogue/releases/download/${NTAG}/neutron-clang-${NTAG}.tar.zst"
                 else
                   DEFAULT_URL=$(resolve_newest_asset "Neutron-Toolchains/clang-build-catalogue" 'neutron-clang-[0-9]+\.tar\.(zst|gz|xz)$')
-                fi
-                if [ -z "$DEFAULT_URL" ]; then
-                  DEFAULT_URL="https://github.com/Neutron-Toolchains/clang-build-catalogue/releases/download/06092026/neutron-clang-06092026.tar.zst"
                 fi
                 ;;
               zyc)
@@ -495,15 +490,33 @@ jobs:
                 done
                 if [ -n "$SLIM_FILE" ]; then
                   DEFAULT_URL="${SLIM_BASE}/files/${SLIM_FILE}"
-                else
-                  echo "[WARN] Slim LLVM: daftar rilis tidak terbaca, memakai URL cadangan (BUKAN yang terbaru)"
-                  DEFAULT_URL="${SLIM_BASE}/files/llvm-23.1.8-x86_64.tar.xz"
                 fi
                 echo "ℹ️ Slim LLVM URL: ${DEFAULT_URL}"
                 ;;
               doze)
                 CREDIT_LABEL="Doze Clang (ssocozy, adaptasi Proton Clang)"
-                DEFAULT_URL="https://github.com/ssocozy/doze-clang/releases/download/v040425/doze-clang-030425.tar.xz"
+                DEFAULT_URL=$(resolve_latest_asset "ssocozy/doze-clang" 'doze-clang-[0-9]+\.tar\.(gz|zst|xz)$')
+                ;;
+              yuki)
+                CREDIT_LABEL="Yuki Clang (Klozz)"
+                # Rilis terbaru diumumkan di channel pembuatnya; hanya link dari server miliknya yang diterima
+                BEFORE=""; FOUND=""
+                # Kumpulkan link toolchain dari channel (maks 5 halaman), diurutkan dari tanggal terbaru
+                for PAGE in 1 2 3 4 5; do
+                  HTML=$(curl -fsSL --retry 5 --retry-delay 5 "https://t.me/s/yuki_kernel${BEFORE:+?before=$BEFORE}" 2>/dev/null || true)
+                  [ -n "$HTML" ] || break
+                  FOUND+=$(printf '%s' "$HTML" \
+                    | grep -oE 'https://(kota\.klozz\.dev/downloads|usc1\.contabostorage\.com/[^"<> ]*toolchains)/[Yy]uki-[Cc]lang-[^"<> /]*[0-9]{8}\.tar\.(zst|gz)' || true)$'\n'
+                  YUKI_LIST=$(printf '%s' "$FOUND" | sed -nE 's/.*-([0-9]{8})\.tar\.(zst|gz)$/\1 &/p' \
+                    | sort -r | awk '!seen[$2]++ {print $2}' | head -n3 || true)
+                  [ "$(printf '%s\n' "$YUKI_LIST" | grep -c .)" -ge 3 ] && break
+                  OLDEST=$(printf '%s' "$HTML" | grep -oiE 'data-post="yuki_kernel/[0-9]+"' \
+                    | grep -oE '[0-9]+"' | tr -d '"' | sort -n | head -n1 || true)
+                  [ -n "$OLDEST" ] && [ "$OLDEST" != "$BEFORE" ] || break
+                  BEFORE="$OLDEST"
+                done
+                DEFAULT_URL="${YUKI_LIST%%$'\n'*}"
+                echo "Yuki Clang URL: ${DEFAULT_URL}"
                 ;;
               custom)
                 [ -n "$IN_CUSTOM_URL" ] || { echo "[ERROR] Provider custom: isi clangOption dengan link https arsip clang (.tar.gz/.tar.zst/.tar.xz)"; exit 1; }
@@ -516,22 +529,64 @@ jobs:
             esac
             CLANG_URL="${IN_CUSTOM_URL:-$DEFAULT_URL}"
             if [ -z "$CLANG_URL" ]; then
-              echo "[ERROR] URL rilis untuk provider '$PROVIDER' tidak ditemukan."
+              echo "[ERROR] Clang terbaru untuk '$PROVIDER' gagal diambil. Build dihentikan, jalankan ulang nanti."
               exit 1
             fi
             TMP_CLANG="$RUNNER_TEMP/custom_clang_extract"
             rm -rf "$TMP_CLANG"
             mkdir -p "$TMP_CLANG"
-            echo "⬇️ Mengunduh $CREDIT_LABEL dari: $CLANG_URL"
-            if ! aria2c -x 16 -s 16 -k 1M --file-allocation=none --max-tries=3 --retry-wait=2 \
-              -d "$RUNNER_TEMP" -o clang_archive "$CLANG_URL"; then
-              echo "[WARN] aria2c gagal, mencoba curl"
-              rm -f "$RUNNER_TEMP/clang_archive"
-              curl -fL --retry 8 --retry-delay 5 --retry-delay 2 -o "$RUNNER_TEMP/clang_archive" "$CLANG_URL" \
-                || curl -fL --retry 8 --retry-delay 5 --retry-delay 2 -o "$RUNNER_TEMP/clang_archive" \
-                     "${CLANG_URL/https:\/\/kernel.org\/pub\//https:\/\/mirrors.kernel.org\/pub\/}"
+            # Arsip dianggap sah hanya kalau bisa diekstrak utuh.
+            # Yuki tanpa link manual: kalau rilis terbaru rusak, turun ke rilis terdekat di bawahnya.
+            ARC="$RUNNER_TEMP/clang_archive"
+            URLS=("$CLANG_URL")
+            if [ -z "$IN_CUSTOM_URL" ] && [ -n "$YUKI_LIST" ]; then mapfile -t URLS <<< "$YUKI_LIST"; fi
+            # Unduhan putus disambung dari byte terakhir, bukan diulang dari nol
+            sambung() {
+              local macet=0 i rc lama baru
+              for i in $(seq 1 60); do
+                lama=$(stat -c %s "$ARC" 2>/dev/null || echo 0)
+                rc=0
+                curl -fL -C - --connect-timeout 30 --speed-limit 10240 --speed-time 60 -o "$ARC" "$1" || rc=$?
+                [ "$rc" = 0 ] && return 0
+                baru=$(stat -c %s "$ARC" 2>/dev/null || echo 0)
+                echo "[WARN] Unduhan putus (curl $rc) di $baru byte"
+                # 33 = server menolak sambung, mulai dari nol
+                if [ "$rc" = 33 ]; then rm -f "$ARC"; fi
+                if [ "$baru" -gt "$lama" ]; then macet=0; else macet=$((macet + 1)); fi
+                [ "$macet" -lt 5 ] || return 1
+                sleep 5
+              done
+              return 1
+            }
+            DL_OK=no
+            for CLANG_URL in "${URLS[@]}"; do
+              echo "⬇️ Mengunduh $CREDIT_LABEL dari: $CLANG_URL"
+              for TRY in 1 2 3; do
+                rm -rf "$ARC" "$ARC.aria2" "$TMP_CLANG"
+                mkdir -p "$TMP_CLANG"
+                SRC="$CLANG_URL"
+                [ "$TRY" = 3 ] && SRC="${SRC/https:\/\/kernel.org\/pub\//https:\/\/mirrors.kernel.org\/pub\/}"
+                if [ "$TRY" = 1 ] && aria2c -x 16 -s 16 -k 1M --file-allocation=none --max-tries=3 --retry-wait=2 \
+                    -d "$RUNNER_TEMP" -o clang_archive "$SRC"; then
+                  tar -xf "$ARC" -C "$TMP_CLANG" && { DL_OK=yes; break; }
+                  echo "[WARN] Arsip belum utuh, coba disambung"
+                elif [ "$TRY" = 1 ]; then
+                  # Sisa aria2 bisa berlubang (16 potongan), jadi tidak boleh disambung curl
+                  rm -f "$ARC" "$ARC.aria2"
+                fi
+                sambung "$SRC" || { echo "[WARN] Unduhan ke-$TRY gagal"; continue; }
+                rm -rf "$TMP_CLANG"; mkdir -p "$TMP_CLANG"
+                if tar -xf "$ARC" -C "$TMP_CLANG"; then DL_OK=yes; break; fi
+                echo "[WARN] Arsip rusak atau terpotong ($(stat -c %s "$ARC") byte), percobaan ke-$TRY"
+                sleep 15
+              done
+              [ "$DL_OK" = yes ] && break
+              echo "[WARN] Gagal total: $CLANG_URL"
+            done
+            [ "$DL_OK" = yes ] || { echo "[ERROR] Semua unduhan $CREDIT_LABEL gagal"; exit 1; }
+            if [ "$CLANG_URL" != "${URLS[0]}" ]; then
+              echo "::warning::Clang terbaru gagal diunduh, memakai rilis di bawahnya: ${CLANG_URL##*/}"
             fi
-            tar -xf "$RUNNER_TEMP/clang_archive" -C "$TMP_CLANG"
             CLANG_BIN=$(find "$TMP_CLANG" \( -type f -o -type l \) -path '*/bin/clang' | head -n1)
             [ -n "$CLANG_BIN" ] || { echo "[ERROR] Binary clang tidak ditemukan di arsip"; exit 1; }
             EXTRACTED_ROOT=$(dirname "$(dirname "$CLANG_BIN")")
@@ -2086,6 +2141,11 @@ jobs:
           UI=AnyKernel3/anykernel.sh
           ui() { printf 'ui_print "%s"\n' "$1" >> "$UI"; }
           LINE_2="=============================="
+          clang_info() {
+            local label
+            label=$(val "$1" CLANG_CREDIT_LABEL)
+            ui " Clang   : ${label%% (*} $(val "$1" CLANG_EXPECT)"
+          }
           per_source() {
             for s in $SOURCES; do
               I="parts/kernel-$s-${VARIANTS%% *}/info.env"
@@ -2097,7 +2157,11 @@ jobs:
                 *) LABEL="Custom" ;;
               esac
               if [ "$ASK_SRC" = 1 ]; then echo "if [ \"\$VING_SRC\" = $s ]; then" >> "$UI"; fi
-              if [ "$1" = versi ]; then ui " Versi  : $(val "$I" SRC_VERSION)"; else ui " Source  : $LABEL"; fi
+              case "$1" in
+                versi) ui " Versi  : $(val "$I" SRC_VERSION)" ;;
+                clang) clang_info "$I" ;;
+                *) ui " Source  : $LABEL" ;;
+              esac
               if [ "$ASK_SRC" = 1 ]; then echo "fi" >> "$UI"; fi
             done
           }
@@ -2126,6 +2190,7 @@ jobs:
           per_source label
           ui " Builder : Zepharo, topnotchfreaks"
           ui " LZ4KD   : Huawei, 0wnerDied"
+          per_source clang
           if [ "$SUSFS" = "yes" ]; then
             if [ "$ASK_VAR" = 1 ]; then echo 'if [ "$VING_VAR" = ksu ]; then' >> "$UI"; fi
             ui " SUSFS   : simonpunk"
