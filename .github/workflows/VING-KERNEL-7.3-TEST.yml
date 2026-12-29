@@ -64,6 +64,8 @@ on:
           - "100Hz"
           - "250Hz"
           - "300Hz"
+          - "350Hz"
+          - "500Hz"
           - "1000Hz"
       optimizationLevel:
         description: "Compiler optimization level"
@@ -685,6 +687,16 @@ jobs:
           set -euo pipefail
           cd "$KDIR"
           CONFIG_FILE="$DEFCONFIG_PATH"
+
+          # 350Hz dan 500Hz tidak ada di Kconfig.hz bawaan, jadi ditambahkan
+          HZV="${{ inputs.tickRate }}"; HZV="${HZV%Hz}"
+          K="kernel/Kconfig.hz"
+          if { [ "$HZV" = "350" ] || [ "$HZV" = "500" ]; } && ! grep -q "config HZ_${HZV}$" "$K"; then
+            sed -i "/^[[:space:]]*config HZ_1000$/i\\\tconfig HZ_${HZV}\\n\\t\\tbool \"${HZV} HZ\"\\n" "$K"
+            sed -i "/default 1000 if HZ_1000/i\\\tdefault ${HZV} if HZ_${HZV}" "$K"
+            grep -q "config HZ_${HZV}$" "$K" && grep -q "default ${HZV} if HZ_${HZV}" "$K" \
+              || { echo "[ERROR] Patch HZ_${HZV} gagal"; exit 1; }
+          fi
 
           if [ "$IN_TICK" != "default" ]; then
             HZ="${IN_TICK%Hz}"

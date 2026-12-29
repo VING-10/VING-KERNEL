@@ -46,7 +46,7 @@ on:
         required: false
         type: choice
         default: "300Hz"
-        options: ["default", "100Hz", "250Hz", "300Hz", "1000Hz"]
+        options: ["default", "100Hz", "250Hz", "300Hz", "350Hz", "500Hz", "1000Hz"]
       optimizationLevel:
         description: "Compiler optimization level"
         required: false
@@ -424,6 +424,16 @@ jobs:
             test -f "$C/fs/nomount/Kconfig" || { echo "[ERROR] NoMount gagal dipasang, set useNomount=no"; exit 1; }
           fi
 
+          # 350Hz dan 500Hz tidak ada di Kconfig.hz bawaan, jadi ditambahkan
+          HZV="${{ inputs.tickRate }}"; HZV="${HZV%Hz}"
+          K="$C/kernel/Kconfig.hz"
+          if { [ "$HZV" = "350" ] || [ "$HZV" = "500" ]; } && ! grep -q "config HZ_${HZV}$" "$K"; then
+            sed -i "/^[[:space:]]*config HZ_1000$/i\\\tconfig HZ_${HZV}\\n\\t\\tbool \"${HZV} HZ\"\\n" "$K"
+            sed -i "/default 1000 if HZ_1000/i\\\tdefault ${HZV} if HZ_${HZV}" "$K"
+            grep -q "config HZ_${HZV}$" "$K" && grep -q "default ${HZV} if HZ_${HZV}" "$K" \
+              || { echo "[ERROR] Patch HZ_${HZV} gagal"; exit 1; }
+          fi
+
           if [ "$IN_OPT" = "O3" ]; then
             cd "$C"
             sed -i '/^config CC_OPTIMIZE_FOR_SIZE$/i config CC_OPTIMIZE_FOR_PERFORMANCE_O3\n\tbool "Optimize more for performance (-O3)"\n' init/Kconfig
@@ -691,6 +701,16 @@ jobs:
             curl -fsSL --retry 3 -o "$RUNNER_TEMP/nm.sh" "https://raw.githubusercontent.com/maxsteeel/nomount/${NOMOUNT_TAG}/kernel/setup.sh"
             ( cd "$C" && sh "$RUNNER_TEMP/nm.sh" "$NOMOUNT_TAG" )
             test -f "$C/fs/nomount/Kconfig" || { echo "[ERROR] NoMount gagal dipasang, set useNomount=no"; exit 1; }
+          fi
+
+          # 350Hz dan 500Hz tidak ada di Kconfig.hz bawaan, jadi ditambahkan
+          HZV="${{ inputs.tickRate }}"; HZV="${HZV%Hz}"
+          K="$C/kernel/Kconfig.hz"
+          if { [ "$HZV" = "350" ] || [ "$HZV" = "500" ]; } && ! grep -q "config HZ_${HZV}$" "$K"; then
+            sed -i "/^[[:space:]]*config HZ_1000$/i\\\tconfig HZ_${HZV}\\n\\t\\tbool \"${HZV} HZ\"\\n" "$K"
+            sed -i "/default 1000 if HZ_1000/i\\\tdefault ${HZV} if HZ_${HZV}" "$K"
+            grep -q "config HZ_${HZV}$" "$K" && grep -q "default ${HZV} if HZ_${HZV}" "$K" \
+              || { echo "[ERROR] Patch HZ_${HZV} gagal"; exit 1; }
           fi
 
           if [ "$IN_OPT" = "O3" ]; then
