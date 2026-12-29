@@ -433,6 +433,7 @@ jobs:
                 | head -n1 || true
             }
             DEFAULT_URL=""
+            YUKI_LIST=""
             case "$PROVIDER" in
               greenforce)
                 CREDIT_LABEL="Greenforce / Cirrus Clang"
@@ -499,20 +500,22 @@ jobs:
               yuki)
                 CREDIT_LABEL="Yuki Clang (Klozz)"
                 # Rilis terbaru diumumkan di channel pembuatnya; hanya link dari server miliknya yang diterima
-                DEFAULT_URL=""; BEFORE=""
-                # t.me/s hanya menampilkan sebagian post, jadi mundur sampai 5 halaman
+                BEFORE=""; FOUND=""
+                # Kumpulkan link toolchain dari channel (maks 5 halaman), diurutkan dari tanggal terbaru
                 for PAGE in 1 2 3 4 5; do
                   HTML=$(curl -fsSL --retry 5 --retry-delay 5 "https://t.me/s/yuki_kernel${BEFORE:+?before=$BEFORE}" 2>/dev/null || true)
                   [ -n "$HTML" ] || break
-                  DEFAULT_URL=$(printf '%s' "$HTML" \
-                    | grep -oE 'https://kota\.klozz\.dev/downloads/Yuki-Clang-[0-9][^"<> ]*-[0-9]{8}\.tar\.zst' \
-                    | awk -F- '{print $NF" "$0}' | sort | tail -n1 | cut -d' ' -f2- || true)
-                  [ -n "$DEFAULT_URL" ] && break
+                  FOUND+=$(printf '%s' "$HTML" \
+                    | grep -oE 'https://(kota\.klozz\.dev/downloads|usc1\.contabostorage\.com/[^"<> ]*toolchains)/[Yy]uki-[Cc]lang-[^"<> /]*[0-9]{8}\.tar\.(zst|gz)' || true)$'\n'
+                  YUKI_LIST=$(printf '%s' "$FOUND" | sed -nE 's/.*-([0-9]{8})\.tar\.(zst|gz)$/\1 &/p' \
+                    | sort -r | awk '!seen[$2]++ {print $2}' | head -n3 || true)
+                  [ "$(printf '%s\n' "$YUKI_LIST" | grep -c .)" -ge 3 ] && break
                   OLDEST=$(printf '%s' "$HTML" | grep -oiE 'data-post="yuki_kernel/[0-9]+"' \
                     | grep -oE '[0-9]+"' | tr -d '"' | sort -n | head -n1 || true)
                   [ -n "$OLDEST" ] && [ "$OLDEST" != "$BEFORE" ] || break
                   BEFORE="$OLDEST"
                 done
+                DEFAULT_URL="${YUKI_LIST%%$'\n'*}"
                 echo "Yuki Clang URL: ${DEFAULT_URL}"
                 ;;
               custom)
@@ -532,26 +535,36 @@ jobs:
             TMP_CLANG="$RUNNER_TEMP/custom_clang_extract"
             rm -rf "$TMP_CLANG"
             mkdir -p "$TMP_CLANG"
-            echo "⬇️ Mengunduh $CREDIT_LABEL dari: $CLANG_URL"
-            # Arsip dianggap sah hanya kalau bisa diekstrak utuh; kalau terpotong, unduh ulang
+            # Arsip dianggap sah hanya kalau bisa diekstrak utuh.
+            # Yuki tanpa link manual: kalau rilis terbaru rusak, turun ke rilis terdekat di bawahnya.
             ARC="$RUNNER_TEMP/clang_archive"
+            URLS=("$CLANG_URL")
+            if [ -z "$IN_CUSTOM_URL" ] && [ -n "$YUKI_LIST" ]; then mapfile -t URLS <<< "$YUKI_LIST"; fi
             DL_OK=no
-            for TRY in 1 2 3; do
-              rm -rf "$ARC" "$ARC.aria2" "$TMP_CLANG"
-              mkdir -p "$TMP_CLANG"
-              SRC="$CLANG_URL"
-              [ "$TRY" = 3 ] && SRC="${SRC/https:\/\/kernel.org\/pub\//https:\/\/mirrors.kernel.org\/pub\/}"
-              if [ "$TRY" = 1 ]; then
-                aria2c -x 16 -s 16 -k 1M --file-allocation=none --max-tries=3 --retry-wait=2 \
-                  -d "$RUNNER_TEMP" -o clang_archive "$SRC" || { echo "[WARN] Unduhan ke-$TRY gagal"; continue; }
-              else
-                curl -fL --retry 5 --retry-delay 5 -o "$ARC" "$SRC" || { echo "[WARN] Unduhan ke-$TRY gagal"; continue; }
-              fi
-              if tar -xf "$ARC" -C "$TMP_CLANG"; then DL_OK=yes; break; fi
-              echo "[WARN] Arsip rusak atau terpotong ($(stat -c %s "$ARC") byte), percobaan ke-$TRY"
-              sleep 15
+            for CLANG_URL in "${URLS[@]}"; do
+              echo "⬇️ Mengunduh $CREDIT_LABEL dari: $CLANG_URL"
+              for TRY in 1 2 3; do
+                rm -rf "$ARC" "$ARC.aria2" "$TMP_CLANG"
+                mkdir -p "$TMP_CLANG"
+                SRC="$CLANG_URL"
+                [ "$TRY" = 3 ] && SRC="${SRC/https:\/\/kernel.org\/pub\//https:\/\/mirrors.kernel.org\/pub\/}"
+                if [ "$TRY" = 1 ]; then
+                  aria2c -x 16 -s 16 -k 1M --file-allocation=none --max-tries=3 --retry-wait=2 \
+                    -d "$RUNNER_TEMP" -o clang_archive "$SRC" || { echo "[WARN] Unduhan ke-$TRY gagal"; continue; }
+                else
+                  curl -fL --retry 5 --retry-delay 5 -o "$ARC" "$SRC" || { echo "[WARN] Unduhan ke-$TRY gagal"; continue; }
+                fi
+                if tar -xf "$ARC" -C "$TMP_CLANG"; then DL_OK=yes; break; fi
+                echo "[WARN] Arsip rusak atau terpotong ($(stat -c %s "$ARC") byte), percobaan ke-$TRY"
+                sleep 15
+              done
+              [ "$DL_OK" = yes ] && break
+              echo "[WARN] Gagal total: $CLANG_URL"
             done
-            [ "$DL_OK" = yes ] || { echo "[ERROR] Arsip $CREDIT_LABEL terbaru tetap rusak setelah 3 kali unduh: $CLANG_URL"; exit 1; }
+            [ "$DL_OK" = yes ] || { echo "[ERROR] Semua unduhan $CREDIT_LABEL gagal"; exit 1; }
+            if [ "$CLANG_URL" != "${URLS[0]}" ]; then
+              echo "::warning::Clang terbaru gagal diunduh, memakai rilis di bawahnya: ${CLANG_URL##*/}"
+            fi
             CLANG_BIN=$(find "$TMP_CLANG" \( -type f -o -type l \) -path '*/bin/clang' | head -n1)
             [ -n "$CLANG_BIN" ] || { echo "[ERROR] Binary clang tidak ditemukan di arsip"; exit 1; }
             EXTRACTED_ROOT=$(dirname "$(dirname "$CLANG_BIN")")
