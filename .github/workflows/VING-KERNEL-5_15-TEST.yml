@@ -540,6 +540,24 @@ jobs:
             ARC="$RUNNER_TEMP/clang_archive"
             URLS=("$CLANG_URL")
             if [ -z "$IN_CUSTOM_URL" ] && [ -n "$YUKI_LIST" ]; then mapfile -t URLS <<< "$YUKI_LIST"; fi
+            # Unduhan putus disambung dari byte terakhir, bukan diulang dari nol
+            sambung() {
+              local macet=0 i rc lama baru
+              for i in $(seq 1 60); do
+                lama=$(stat -c %s "$ARC" 2>/dev/null || echo 0)
+                rc=0
+                curl -fL -C - --connect-timeout 30 --speed-limit 10240 --speed-time 60 -o "$ARC" "$1" || rc=$?
+                [ "$rc" = 0 ] && return 0
+                baru=$(stat -c %s "$ARC" 2>/dev/null || echo 0)
+                echo "[WARN] Unduhan putus (curl $rc) di $baru byte"
+                # 33 = server menolak sambung, mulai dari nol
+                if [ "$rc" = 33 ]; then rm -f "$ARC"; fi
+                if [ "$baru" -gt "$lama" ]; then macet=0; else macet=$((macet + 1)); fi
+                [ "$macet" -lt 5 ] || return 1
+                sleep 5
+              done
+              return 1
+            }
             DL_OK=no
             for CLANG_URL in "${URLS[@]}"; do
               echo "⬇️ Mengunduh $CREDIT_LABEL dari: $CLANG_URL"
@@ -548,12 +566,16 @@ jobs:
                 mkdir -p "$TMP_CLANG"
                 SRC="$CLANG_URL"
                 [ "$TRY" = 3 ] && SRC="${SRC/https:\/\/kernel.org\/pub\//https:\/\/mirrors.kernel.org\/pub\/}"
-                if [ "$TRY" = 1 ]; then
-                  aria2c -x 16 -s 16 -k 1M --file-allocation=none --max-tries=3 --retry-wait=2 \
-                    -d "$RUNNER_TEMP" -o clang_archive "$SRC" || { echo "[WARN] Unduhan ke-$TRY gagal"; continue; }
-                else
-                  curl -fL --retry 5 --retry-delay 5 -o "$ARC" "$SRC" || { echo "[WARN] Unduhan ke-$TRY gagal"; continue; }
+                if [ "$TRY" = 1 ] && aria2c -x 16 -s 16 -k 1M --file-allocation=none --max-tries=3 --retry-wait=2 \
+                    -d "$RUNNER_TEMP" -o clang_archive "$SRC"; then
+                  tar -xf "$ARC" -C "$TMP_CLANG" && { DL_OK=yes; break; }
+                  echo "[WARN] Arsip belum utuh, coba disambung"
+                elif [ "$TRY" = 1 ]; then
+                  # Sisa aria2 bisa berlubang (16 potongan), jadi tidak boleh disambung curl
+                  rm -f "$ARC" "$ARC.aria2"
                 fi
+                sambung "$SRC" || { echo "[WARN] Unduhan ke-$TRY gagal"; continue; }
+                rm -rf "$TMP_CLANG"; mkdir -p "$TMP_CLANG"
                 if tar -xf "$ARC" -C "$TMP_CLANG"; then DL_OK=yes; break; fi
                 echo "[WARN] Arsip rusak atau terpotong ($(stat -c %s "$ARC") byte), percobaan ke-$TRY"
                 sleep 15
