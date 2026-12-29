@@ -13,23 +13,41 @@ on:
         required: true
         type: string
         default: "FirstKernel-6.18-CI"
-      variant:
-        description: "Varian: noksu | ksu | both"
-        required: true
-        type: choice
-        default: "noksu"
-        options: ["noksu", "ksu", "both"]
-      rootType:
-        description: "Root untuk varian ksu: ksunext (teruji) | bakasu | finasu | sukisu-nova + KPM (eksperimental)"
-        required: true
-        type: choice
-        default: "ksunext"
-        options: ["ksunext", "bakasu", "finasu", "sukisu-nova"]
       kernelName:
         description: "Nama kernel (akhiran uname -r dan nama zip), hanya A-Z a-z 0-9 . _ -"
         required: true
         type: string
         default: "VING"
+      tickRate:
+        description: "Kernel tick rate (Hz). default = bawaan tree (250Hz)"
+        required: false
+        type: choice
+        default: "300Hz"
+        options: ["default", "100Hz", "250Hz", "300Hz", "350Hz", "500Hz", "1000Hz"]
+      optimizationLevel:
+        description: "Compiler optimization level"
+        required: false
+        type: choice
+        default: "O2"
+        options: ["default", "O2", "O3", "Os"]
+      rootType:
+        description: "Root untuk varian ksu: ksunext (teruji) | bakasu | finasu | sukisu-nova + KPM (eksperimental)"
+        required: true
+        type: choice
+        default: "ksunext"
+        options: ["finasu", "bakasu", "ksunext", "sukisu-nova"]
+      variant:
+        description: "Varian: noksu | ksu | both"
+        required: true
+        type: choice
+        default: "noksu"
+        options: ["both", "ksu", "noksu"]
+      useNomount:
+        description: "NoMount di varian ksu - EKSPERIMENTAL, versi modul harus sama dengan driver"
+        required: false
+        type: choice
+        default: "no"
+        options: ["no", "yes"]
       clangProvider:
         description: "Sumber Clang (bawaan: AOSP terbaru; r584948c = versi lama yang dipakai source)"
         required: true
@@ -41,36 +59,18 @@ on:
         required: false
         type: string
         default: "main"
-      tickRate:
-        description: "Kernel tick rate (Hz). default = bawaan tree (250Hz)"
-        required: false
-        type: choice
-        default: "300Hz"
-        options: ["default", "100Hz", "250Hz", "300Hz", "1000Hz"]
-      optimizationLevel:
-        description: "Compiler optimization level"
-        required: false
-        type: choice
-        default: "O2"
-        options: ["default", "O2", "O3", "Os"]
-      ltoMode:
-        description: "Mode LTO: thin (bawaan, cepat, hemat RAM) | full (lebih lambat dan boros RAM, jalankan satu build dulu untuk uji)"
-        required: true
-        type: choice
-        default: "thin"
-        options: ["thin", "full"]
       bbrVersion:
         description: "TCP BBR: bbr (BBRv1 bawaan tree, teruji) | bbr3 (CachyOS 6.18/bbr3, eksperimental) | no"
         required: true
         type: choice
         default: "bbr3"
         options: ["bbr3", "bbr", "no"]
-      useNomount:
-        description: "NoMount di varian ksu - EKSPERIMENTAL, versi modul harus sama dengan driver"
-        required: false
+      ltoMode:
+        description: "Mode LTO: thin (bawaan, cepat, hemat RAM) | full (lebih lambat dan boros RAM, jalankan satu build dulu untuk uji)"
+        required: true
         type: choice
-        default: "no"
-        options: ["no", "yes"]
+        default: "thin"
+        options: ["thin", "full"]
 
 permissions:
   contents: read
@@ -424,6 +424,16 @@ jobs:
             test -f "$C/fs/nomount/Kconfig" || { echo "[ERROR] NoMount gagal dipasang, set useNomount=no"; exit 1; }
           fi
 
+          # 350Hz dan 500Hz tidak ada di Kconfig.hz bawaan, jadi ditambahkan
+          HZV="${{ inputs.tickRate }}"; HZV="${HZV%Hz}"
+          K="$C/kernel/Kconfig.hz"
+          if { [ "$HZV" = "350" ] || [ "$HZV" = "500" ]; } && ! grep -q "config HZ_${HZV}$" "$K"; then
+            sed -i "/^[[:space:]]*config HZ_1000$/i\\\tconfig HZ_${HZV}\\n\\t\\tbool \"${HZV} HZ\"\\n" "$K"
+            sed -i "/default 1000 if HZ_1000/i\\\tdefault ${HZV} if HZ_${HZV}" "$K"
+            grep -q "config HZ_${HZV}$" "$K" && grep -q "default ${HZV} if HZ_${HZV}" "$K" \
+              || { echo "[ERROR] Patch HZ_${HZV} gagal"; exit 1; }
+          fi
+
           if [ "$IN_OPT" = "O3" ]; then
             cd "$C"
             sed -i '/^config CC_OPTIMIZE_FOR_SIZE$/i config CC_OPTIMIZE_FOR_PERFORMANCE_O3\n\tbool "Optimize more for performance (-O3)"\n' init/Kconfig
@@ -693,6 +703,16 @@ jobs:
             test -f "$C/fs/nomount/Kconfig" || { echo "[ERROR] NoMount gagal dipasang, set useNomount=no"; exit 1; }
           fi
 
+          # 350Hz dan 500Hz tidak ada di Kconfig.hz bawaan, jadi ditambahkan
+          HZV="${{ inputs.tickRate }}"; HZV="${HZV%Hz}"
+          K="$C/kernel/Kconfig.hz"
+          if { [ "$HZV" = "350" ] || [ "$HZV" = "500" ]; } && ! grep -q "config HZ_${HZV}$" "$K"; then
+            sed -i "/^[[:space:]]*config HZ_1000$/i\\\tconfig HZ_${HZV}\\n\\t\\tbool \"${HZV} HZ\"\\n" "$K"
+            sed -i "/default 1000 if HZ_1000/i\\\tdefault ${HZV} if HZ_${HZV}" "$K"
+            grep -q "config HZ_${HZV}$" "$K" && grep -q "default ${HZV} if HZ_${HZV}" "$K" \
+              || { echo "[ERROR] Patch HZ_${HZV} gagal"; exit 1; }
+          fi
+
           if [ "$IN_OPT" = "O3" ]; then
             cd "$C"
             sed -i '/^config CC_OPTIMIZE_FOR_SIZE$/i config CC_OPTIMIZE_FOR_PERFORMANCE_O3\n\tbool "Optimize more for performance (-O3)"\n' init/Kconfig
@@ -953,3 +973,200 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
+
+  rilis:
+    name: "📨 Rilis: APK manager + Telegram"
+    needs: [plan, gki, modules, gabung]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    env:
+      ROOT_TYPE: ${{ inputs.rootType }}
+    steps:
+      - name: "📲 Ambil APK manager"
+        if: ${{ inputs.variant != 'noksu' && needs.modules.result == 'success' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$ROOT_TYPE" in
+            finasu)      REPO="LyraVoid/FinaSU" ;;
+            bakasu)      REPO="Baka-SU/BakaSU" ;;
+            ksunext)     REPO="KernelSU-Next/KernelSU-Next" ;;
+            sukisu-nova) REPO="SukiSU-Nova/SukiSU-Nova" ;;
+            *) echo "::warning::Root '$ROOT_TYPE' tidak dikenal"; exit 0 ;;
+          esac
+          # KernelSU-Next & BakaSU: ambil dari build CI (lewat nightly.link), rilis hanya cadangan
+          CI=""
+          case "$ROOT_TYPE" in
+            ksunext) CI="workflows/build-manager-ci/dev" ;;
+            bakasu)  CI="workflows/build-manager/main" ;;
+          esac
+          if [ -n "$CI" ]; then
+            BASE="https://nightly.link/$REPO/$CI"
+            TMP="$RUNNER_TEMP/ci-manager"
+            mkdir -p "$TMP"
+            # Daftar artifact dibaca dari halaman, jadi nama file tidak ditulis mati
+            ZURL=$(curl -fsSL --retry 3 "$BASE" \
+              | grep -oE "$BASE/[^\"<> ]+\.zip" \
+              | sort -u \
+              | awk -F/ 'tolower($NF) ~ /manager|bakasu/ && tolower($NF) !~ /spoof|mapping|debug|armeabi|x86|riscv/' \
+              | head -n1 || true)
+            if [ -n "$ZURL" ] && curl -fsSL --retry 5 -o "$TMP/ci.zip" "$ZURL" && unzip -oq "$TMP/ci.zip" -d "$TMP"; then
+              APK=$(find "$TMP" -type f -iname '*.apk' \
+                | grep -viE 'debug|unsigned|spoof|armeabi|x86|riscv' \
+                | awk '{ r = tolower($0) ~ /arm64/ ? 1 : (tolower($0) ~ /universal/ ? 2 : 3); print r "\t" $0 }' \
+                | sort | head -n1 | cut -f2- || true)
+              if [ -n "$APK" ]; then
+                mkdir -p manager
+                cp "$APK" manager/
+                echo "[OK] APK manager (CI): $(basename "$APK")"
+                echo "- APK manager: \`$(basename "$APK")\` dari build CI $REPO" >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+            fi
+            echo "::warning::APK CI $REPO tidak bisa diambil, memakai APK rilis (versinya bisa lebih lama dari kernel)"
+          fi
+
+          EP="releases/latest"
+          # BakaSU merilis rc sebagai pre-release, yang dilewati releases/latest
+          [ "$ROOT_TYPE" = bakasu ] && EP="releases?per_page=10"
+          if ! JSON=$(curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/$REPO/$EP"); then
+            echo "::warning::Rilis $REPO tidak bisa dibaca, unduh manual: https://github.com/$REPO/releases"
+            exit 0
+          fi
+          # Urutan pilihan: arm64 > universal > APK lain; debug/unsigned/spoofed dan ABI lain dibuang
+          URL=$(printf '%s' "$JSON" | jq -r '
+            [(if type == "array" then .[] else . end) | .assets[].browser_download_url
+              | select(test("\\.apk$";"i"))
+              | select(test("debug|unsigned|spoof|armeabi|x86|riscv";"i") | not)]
+            | (map(select(test("arm64";"i"))) + map(select(test("universal";"i"))) + .)
+            | .[0] // empty')
+          if [ -z "$URL" ]; then
+            echo "::warning::Tidak ada APK di rilis terbaru $REPO, unduh manual: https://github.com/$REPO/releases"
+            exit 0
+          fi
+          mkdir -p manager
+          FILE="manager/$(basename "$URL")"
+          if curl -fsSL --retry 5 -o "$FILE" "$URL"; then
+            echo "[OK] APK manager: $FILE"
+            echo "- APK manager: \`$(basename "$FILE")\` dari $REPO" >> "$GITHUB_STEP_SUMMARY"
+          else
+            rm -f "$FILE"
+            echo "::warning::Gagal mengunduh $URL"
+          fi
+
+      - name: "📤 Upload APK manager"
+        if: ${{ inputs.variant != 'noksu' && needs.modules.result == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: manager-${{ inputs.rootType }}
+          path: manager/*.apk
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: "📨 Kirim status build + paket ke Telegram"
+        if: ${{ always() }}
+        env:
+          TG_TOKEN: ${{ secrets.VINGKERNEL_BOT }}
+          TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GH_TOKEN: ${{ github.token }}
+          OK: ${{ needs.modules.result == 'success' && (needs.gabung.result == 'success' || needs.gabung.result == 'skipped') }}
+          CANCELLED: ${{ contains(needs.*.result, 'cancelled') }}
+          NAME: ${{ inputs.kernelName }}
+          VARIANT: ${{ inputs.variant }}
+          ROOT: ${{ inputs.rootType }}
+          LTO: ${{ inputs.ltoMode }}
+          OPT: ${{ inputs.optimizationLevel }}
+          TICK: ${{ inputs.tickRate }}
+          CLANG: ${{ inputs.clangProvider }}
+          BBR: ${{ inputs.bbrVersion }}
+          NOMOUNT: ${{ inputs.useNomount }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          BANNER: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/banner.png
+          URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          if [ -z "$TG_TOKEN" ] || [ -z "$TG_CHAT" ]; then
+            echo "::warning::Secret Telegram belum diisi, notifikasi dilewati"
+            exit 0
+          fi
+          API="https://api.telegram.org/bot${TG_TOKEN}"
+          GH="https://api.github.com/repos/$REPO/actions"
+
+          # Ambil paket akhir: gabungan bila variant=both, selain itu zip tunggal
+          PKG="" FILE=""
+          if [ "$OK" = true ]; then
+            case "$VARIANT" in
+              both) PAT='_FirstKernel_KSU[+]NoKSU_' ;;
+              ksu)  PAT='_FirstKernel_KSU_' ;;
+              *)    PAT='_FirstKernel_NoKSU_' ;;
+            esac
+            ART=$(curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" "$GH/runs/$RUN_ID/artifacts?per_page=100" \
+              | jq -r --arg p "$PAT" '[.artifacts[] | select(.name | test($p))] | sort_by(.id) | last | if . then "\(.id) \(.name)" else empty end' || true)
+            if [ -n "$ART" ]; then
+              ID=${ART%% *}
+              PKG=${ART#* }
+              FILE="$RUNNER_TEMP/$PKG.zip"
+              if ! curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -o "$FILE" "$GH/artifacts/$ID/zip"; then
+                echo "::warning::Gagal mengunduh artifact $PKG"
+                FILE=""
+              fi
+            else
+              echo "::warning::Artifact paket tidak ditemukan"
+            fi
+          fi
+
+          if [ "$OK" = true ]; then STATUS="✅ $NAME Kernel Released"
+          elif [ "$CANCELLED" = true ]; then STATUS="⏹️ $NAME Kernel: build dibatalkan"
+          else STATUS="❌ $NAME Kernel: build gagal"; fi
+
+          INFO=$(printf '• Kernel: Linux 6.18\n• Varian: %s' "$VARIANT")
+          if [ "$VARIANT" != noksu ]; then
+            INFO=$(printf '%s\n• Root: %s\n• NoMount: %s' "$INFO" "$ROOT" "$NOMOUNT")
+          fi
+          INFO=$(printf '%s\n• LTO: %s\n• Optimization: %s\n• Tick rate: %s\n• Clang: %s\n• TCP: %s' "$INFO" "$LTO" "$OPT" "$TICK" "$CLANG" "$BBR")
+          TEXT=$(printf '%s\n\n📦 Build Information:\n%s\n\n📱 Device: sapphire, sapphiren' "$STATUS" "$INFO")
+          [ -z "$PKG" ] || TEXT=$(printf '%s\n\n📦 Package: %s.zip' "$TEXT" "$PKG")
+          TEXT=$(printf '%s\n\n🔗 Log: %s' "$TEXT" "$URL")
+
+          if curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -o "$RUNNER_TEMP/banner.png" "$BANNER" \
+            && curl -fsS -o /dev/null "$API/sendPhoto" -F "chat_id=$TG_CHAT" -F "photo=@$RUNNER_TEMP/banner.png" --form-string "caption=$TEXT"; then
+            echo "[OK] Notifikasi bergambar terkirim"
+          else
+            curl -fsS --retry 3 -o /dev/null "$API/sendMessage" --data-urlencode "chat_id=$TG_CHAT" --data-urlencode "text=$TEXT" \
+              || echo "::warning::Gagal mengirim notifikasi Telegram"
+          fi
+
+          # ZIP langsung ke chat (batas upload bot Telegram 50 MB)
+          if [ -n "$FILE" ] && [ -f "$FILE" ]; then
+            SIZE=$(stat -c %s "$FILE")
+            if [ "$SIZE" -le 52428800 ]; then
+              curl -fsS --retry 3 -o /dev/null "$API/sendDocument" -F "chat_id=$TG_CHAT" -F "document=@$FILE" \
+                --form-string "caption=📦 $PKG.zip ($((SIZE / 1048576)) MB)" || echo "::warning::Gagal mengirim file ZIP"
+            else
+              curl -fsS --retry 3 -o /dev/null "$API/sendMessage" --data-urlencode "chat_id=$TG_CHAT" \
+                --data-urlencode "text=ZIP $((SIZE / 1048576)) MB, melebihi batas 50 MB. Unduh dari: $URL" \
+                || echo "::warning::Gagal mengirim pesan ukuran ZIP"
+            fi
+          fi
+
+          if [ "$OK" = true ] && [ "$VARIANT" != noksu ]; then
+            SENT=0
+            for APK in manager/*.apk; do
+              [ -f "$APK" ] || continue
+              curl -fsS --retry 3 -o /dev/null "$API/sendDocument" -F "chat_id=$TG_CHAT" -F "document=@$APK" \
+                --form-string "caption=📲 Manager $ROOT: ${APK##*/}" \
+                && SENT=1 || echo "::warning::Gagal mengirim APK manager"
+            done
+            if [ "$SENT" = 0 ]; then
+              curl -fsS --retry 3 -o /dev/null "$API/sendMessage" --data-urlencode "chat_id=$TG_CHAT" \
+                --data-urlencode "text=⚠️ APK manager $ROOT tidak terlampir. Cek log: $URL" \
+                || echo "::warning::Gagal mengirim pesan APK"
+            fi
+          fi
