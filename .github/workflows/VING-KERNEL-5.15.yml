@@ -26,7 +26,7 @@ on:
         type: string
         default: ""
       kernelName:
-        description: "Nama kernel (dipakai di versi kernel, installer, dan nama zip) contoh: VING"
+        description: "Nama kernel (bebas karakter apa saja; versi kernel & zip otomatis dibuat aman) contoh: VING"
         required: true
         type: string
         default: "VING"
@@ -158,25 +158,19 @@ jobs:
         run: |
           set -uo pipefail
           RAW="${IN_NAME:-}"
-          NAME=$(printf '%s' "$RAW" | perl -CS -0777 -pe 's/[\s\x{200B}\x{FEFF}]+//g')
-          NAME="${NAME#-}"
-          if [ "$NAME" != "$RAW" ]; then
-            echo "[WARN] kernelName dibersihkan: [$RAW] -> [$NAME]"
-          fi
+          # Dua nama: NAME = tampilan (bebas), SLUG = aman untuk versi kernel
+          NAME=$(printf '%s' "$RAW" | perl -CS -0777 -pe 's/[\x{200B}\x{FEFF}]//g; s/[\s\x00-\x1F\x7F]+/ /g; s/^ | $//g')
           [ -n "$NAME" ] || { echo "[ERROR] kernelName kosong. Contoh: VING atau KEEL"; exit 1; }
-          case "$NAME" in
-            *[[:cntrl:]]*|*/*|*\\*|*\"*|*\'*|*\`*|*\$*|*\&*|*\;*|*\|*|*\<*|*\>*|*\**|*\?*|*\(*|*\)*)
-              echo "[ERROR] kernelName '$NAME' mengandung karakter khusus (/ \\ \" ' \` \$ & ; | < > * ? ( ))."
-              exit 1
-              ;;
-          esac
-          if printf '%s' "$NAME" | LC_ALL=C grep -q '[^ -~]'; then
-            echo "[WARN] kernelName berisi emoji/non-ASCII. Eksperimental: jika build gagal di modules_install, hapus emoji."
+          # ASCII selain A-Z a-z 0-9 . _ + - jadi "_", emoji/Unicode dipertahankan, maks 32 byte
+          SLUG=$(printf '%s' "$NAME" | perl -CS -MEncode -0777 -pe 's/[^A-Za-z0-9._+\-]+/_/g; s/_{2,}/_/g; s/^[_\-]+|[_\-]+$//g; chop while length(Encode::encode("UTF-8", $_)) > 32')
+          [ -n "$SLUG" ] || SLUG="Kernel"
+          if [ "$SLUG" != "$NAME" ]; then
+            echo "[INFO] Nama tampilan: [$NAME], nama di versi kernel: [$SLUG]"
           fi
           case "${SRC_URL:-}" in
-            *android.googlesource.com/kernel/common*) LV="-$NAME-GKI" ;;
-            *Codename-riho/Kernel_builder*|*codelinaro.org*) LV="-$NAME-CLO" ;;
-            *) LV="-$NAME" ;;
+            *android.googlesource.com/kernel/common*) LV="-$SLUG-GKI" ;;
+            *Codename-riho/Kernel_builder*|*codelinaro.org*) LV="-$SLUG-CLO" ;;
+            *) LV="-$SLUG" ;;
           esac
           echo "LOCAL_VER_CLEAN=$LV" >> "$GITHUB_ENV"
           echo "[OK] Nama kernel: [$NAME] (localversion: $LV)"
@@ -1570,6 +1564,8 @@ jobs:
 
       - name: "✍️ Set kernel identity (localversion + build by/host)"
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
+        env:
+          IN_NAME: ${{ github.event.inputs.kernelName }}
         run: |
           set -euo pipefail
           VER="${LOCAL_VER_CLEAN:-}"
@@ -1602,6 +1598,26 @@ jobs:
           set_identity BY   "$BY_VAL"
           set_identity HOST "$HOST_VAL"
           grep -nE "LINUX_COMPILE_(BY|HOST)" "$F"
+          # Nama asli hanya untuk uname -r. vermagic & folder modul tetap memakai versi ASCII
+          KVER=$(make -s kernelversion) python3 << 'PYEOF'
+          import os, re
+          name = re.sub(r'[\u200b\ufeff]', '', os.environ['IN_NAME'])
+          name = re.sub(r'[\s\x00-\x1f\x7f]+', ' ', name).strip()
+          ver = os.environ.get('LOCAL_VER_CLEAN', '')
+          tag = next((t for t in ('-GKI', '-CLO') if ver.endswith(t)), '')
+          head = os.environ['KVER'].strip() + '-'
+          # batas uname 64 byte
+          while len((head + name + tag).encode()) > 64:
+              name = name[:-1]
+          rel = head + name + tag
+          lit = ''.join(chr(c) if 32 <= c < 127 and chr(c) not in '"\\?' else '\\%03o' % c for c in rel.encode())
+          src = open('init/version.c').read()
+          src, n = re.subn(r'(\.release\s*=\s*)UTS_RELEASE', lambda m: m.group(1) + '"' + lit + '"', src)
+          if n != 1:
+              raise SystemExit('[ERROR] .release = UTS_RELEASE tidak ditemukan di init/version.c')
+          open('init/version.c', 'w').write(src)
+          print('[OK] uname -r: ' + rel)
+          PYEOF
 
       - name: "🔍 Cek KERNELRELEASE (deteksi dini)"
         working-directory: ./${{ env.kernelDir }}/${{ env.kernelName }}
@@ -1941,10 +1957,12 @@ jobs:
         run: |
           set -euo pipefail
           BUILD_TIME=$(date +'%Y-%m-%d')
-          NAME=$(printf '%s' "${IN_NAME:-VING}" | perl -CS -0777 -pe 's/[\s\x{200B}\x{FEFF}]+//g')
-          NAME="${NAME#-}"
+          NAME=$(printf '%s' "${IN_NAME:-VING}" | perl -CS -0777 -pe 's/[\x{200B}\x{FEFF}]//g; s/[\s\x00-\x1F\x7F]+/ /g; s/^ | $//g')
           [ -n "$NAME" ] || NAME="VING"
-          ZIP_BASE=$(printf '%s' "$NAME" | LC_ALL=C tr -cd 'A-Za-z0-9._-')
+          # apostrof diganti ’ supaya aman di dalam kutip tunggal installer
+          SHOW=${NAME//\'/’}
+          # GitHub melarang " : < > | * ? \ / di nama artifact, jadi dipakai karakter kembarannya
+          ZIP_BASE=$(printf '%s' "$NAME" | perl -CSD -MEncode -0777 -pe 'tr{":<>|*?\\/}{\x{201D}\x{FF1A}\x{2039}\x{203A}\x{FF5C}\x{FF0A}\x{FF1F}\x{29F5}\x{2215}}; chop while length(Encode::encode("UTF-8", $_)) > 100')
           [ -n "$ZIP_BASE" ] || ZIP_BASE="Kernel"
           case "$IN_SOURCE" in
             "both-GKI+CLO") SOURCES="google clo" ;;
@@ -1993,7 +2011,8 @@ jobs:
           FIRST_INFO="parts/kernel-$FIRST_SRC-${VARIANTS%% *}/info.env"
           CLANG_CREDIT_LABEL=$(val "$FIRST_INFO" CLANG_CREDIT_LABEL)
           CLANG_CREDIT_DETAIL=$(val "$FIRST_INFO" CLANG_CREDIT_DETAIL)
-          sed -i "s/^kernel.string=.*/kernel.string=${NAME} Kernel/" AnyKernel3/anykernel.sh
+          KSTR="$SHOW Kernel" awk '/^kernel\.string=/ { print "kernel.string=" ENVIRON["KSTR"]; next } { print }' AnyKernel3/anykernel.sh > "$RUNNER_TEMP/ak.sh"
+          cat "$RUNNER_TEMP/ak.sh" > AnyKernel3/anykernel.sh
           sed -i '/^device\.name[0-9]*=/d' AnyKernel3/anykernel.sh
           sed -i 's/^do\.devicecheck=.*/do.devicecheck=1\ndevice.name1=sapphire\ndevice.name2=sapphiren/' AnyKernel3/anykernel.sh
           # saroj/angel (source lineage) = 16-17, selain itu 13-17
@@ -2171,7 +2190,7 @@ jobs:
           }
           ui " "
           ui "$LINE_2"
-          ui "  $NAME KERNEL 5.15"
+          printf "ui_print '  %s KERNEL 5.15'\n" "$SHOW" >> "$UI"
           ui "$LINE_2"
           ui " Device : sapphire"
           per_source versi
@@ -2436,7 +2455,7 @@ jobs:
             (cd pkg && env -u ZIP zip -qr9 "$FILE" .)
             SIZE=$(stat -c %s "$FILE")
             if [ "$SIZE" -le 52428800 ]; then
-              curl -fsS --retry 3 -o /dev/null "$API/sendDocument" -F "chat_id=$TG_CHAT" -F "document=@$FILE" \
+              curl -fsS --retry 3 -o /dev/null "$API/sendDocument" -F "chat_id=$TG_CHAT" -F "document=@\"$FILE\"" \
                 --form-string "caption=📦 $PKG.zip ($((SIZE / 1048576)) MB)" \
                 || echo "::warning::Gagal mengirim file ZIP"
             else
@@ -2451,7 +2470,7 @@ jobs:
             SENT=0
             for APK in manager/*.apk; do
               [ -f "$APK" ] || continue
-              curl -fsS --retry 3 -o /dev/null "$API/sendDocument" -F "chat_id=$TG_CHAT" -F "document=@$APK" \
+              curl -fsS --retry 3 -o /dev/null "$API/sendDocument" -F "chat_id=$TG_CHAT" -F "document=@\"$APK\"" \
                 --form-string "caption=📲 Manager $ROOT: ${APK##*/}" \
                 && SENT=1 || echo "::warning::Gagal mengirim APK manager"
             done
